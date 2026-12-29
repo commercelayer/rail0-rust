@@ -252,7 +252,7 @@ pub const STABLECOINS: &[ChainStablecoins] = &[
         tokens: &[
             token(
                 "USDC",
-                "0xcebA9300f2b948710d2De3250b7Ad3e4aFb0e50a",
+                "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
                 6,
                 true,
                 false,
@@ -272,6 +272,28 @@ pub const STABLECOINS: &[ChainStablecoins] = &[
                 18,
                 true,
                 false,
+                false,
+            ),
+        ],
+    },
+    ChainStablecoins {
+        name: "arc",
+        chain_id: 5042,
+        tokens: &[
+            token(
+                "USDC",
+                "0x3600000000000000000000000000000000000000",
+                6,
+                true,
+                true,
+                false,
+            ),
+            token(
+                "EURC",
+                "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1",
+                6,
+                true,
+                true,
                 false,
             ),
         ],
@@ -380,4 +402,20 @@ pub fn eip2612_tokens(chain: &str) -> Vec<StablecoinInfo> {
 fn tokens_with(chain: &str, keep: impl Fn(&StablecoinInfo) -> bool) -> Vec<StablecoinInfo> {
     let tokens = chain_info(chain).map_or(&[][..], |c| c.tokens);
     tokens.iter().copied().filter(keep).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{checksum_address, strip_hex};
+
+    #[test]
+    fn addresses_are_checksummed() {
+        for chain in STABLECOINS {
+            for token in chain.tokens {
+                let want = checksum_address(&strip_hex(token.address));
+                assert_eq!(token.address, want, "{} {}", chain.name, token.symbol);
+            }
+        }
+    }
 }

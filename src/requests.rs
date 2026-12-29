@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::string_enum::redacted_debug;
 use crate::types::{
     CircuitState, DisputeStatus, EmailNotificationTopic, EventCallbackStatus, PaymentMode,
     PaymentStatus, PayoutDestinationStatus, PayoutPurpose, PayoutStatus, TransactionOperation,
@@ -54,7 +55,7 @@ pub struct UpdatePaymentRequest {
 }
 
 /// Body of a prepare.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct PrepareRequest {
     /// Human decimal. Capture and refund.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +74,8 @@ pub struct PrepareRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
+
+redacted_debug! { PrepareRequest { amount, from, reason, note } secret { signature } }
 
 /// Body of `accounts.update`: at least one field.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -96,7 +99,7 @@ pub struct UpdateAccountRequest {
 }
 
 /// Body of `wallets.create`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct CreateWalletRequest {
     pub address: String,
     /// The signed EIP-4361 message: see `auth.prove_address`.
@@ -105,6 +108,8 @@ pub struct CreateWalletRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
+
+redacted_debug! { CreateWalletRequest { address, label } secret { message, signature } }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct UpdateWalletRequest {
@@ -230,8 +235,8 @@ pub struct PaymentFilters {
     pub has_error: Option<bool>,
     /// Seconds.
     pub expiring_within: Option<u64>,
-    /// Cursor paging: `Some("")` to start, then the page's `next_cursor`. Not with `page` (422
-    /// `invalid_cursor`).
+    /// Cursor paging: `Some("")` to start, then the page's `next_cursor`. `None`
+    /// is paging by number, and returns no cursor. Not with `page` (422 `invalid_cursor`).
     pub after: Option<String>,
     pub sort: Option<String>,
     pub page: Option<u64>,

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::http::HttpClient;
+use crate::paging::Pager;
 use crate::requests::{EventFilters, Page};
 use crate::types::Event;
 
@@ -17,5 +18,12 @@ impl EventsClient {
     /// webhook deliveries.
     pub async fn list(&self, filters: &EventFilters) -> Result<Page<Event>> {
         self.0.list("/events", filters).await
+    }
+
+    /// Every event after `after`, oldest first, until none is waiting.
+    ///
+    /// It ends there: call it again later with the `id` of the last event handled.
+    pub fn list_all(&self, filters: &EventFilters) -> Result<Pager<Event>> {
+        Pager::new(self.0.clone(), "/events", filters, None)
     }
 }

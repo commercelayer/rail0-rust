@@ -31,7 +31,7 @@ async fn prepare_and_submit() {
             json!({"signed_transaction": vectors()["payout"]["raw"]}),
         ))
         .with_status(202)
-        .with_body(r#"{"status": "submitted"}"#)
+        .with_body(r#"{"id": "po1", "status": "submitted"}"#)
         .create_async()
         .await;
     let checks = PayoutChecks {
@@ -70,6 +70,10 @@ async fn nothing_is_signed_for_another_payout() {
         decimals: Some(6),
         ..Default::default()
     };
+    let cheap = PayoutChecks {
+        max_fee_wei: Some(1),
+        ..Default::default()
+    };
     let none = PayoutChecks::default();
     for (params, checks, message) in [
         (
@@ -84,6 +88,7 @@ async fn nothing_is_signed_for_another_payout() {
             &capped,
             "more than the 1 allowed",
         ),
+        (request("d1", Some("all")), &cheap, "above your limit of 1"),
         // The checks' own amount counts too.
         (request("d1", Some("11")), &exact, "you asked for 10000000"),
     ] {
@@ -116,6 +121,27 @@ async fn a_failed_submit_names_the_payout() {
         .unwrap_err();
     assert_eq!(error.code(), Some("broadcast_failed"));
     assert!(matches!(error, Rail0Error::PayoutSubmit { payout_id, .. } if payout_id == "po1"));
+}
+
+#[tokio::test]
+async fn a_submit_with_an_unusable_answer_names_the_payout() {
+    for body in ["<h1>", "{}"] {
+        let mut server = mockito::Server::new_async().await;
+        prepared(&mut server).await;
+        let route = server.mock("POST", "/payouts/po1/submit");
+        route.with_status(202).with_body(body).create_async().await;
+        let (request, checks) = (request("d1", Some("all")), PayoutChecks::default());
+        let error = client(&server.url())
+            .payouts
+            .prepare_and_submit(&request, &key(), &checks)
+            .await
+            .unwrap_err();
+        let Rail0Error::PayoutSubmit { payout_id, source } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(payout_id, "po1");
+        assert!(matches!(*source, Rail0Error::UnexpectedResponse { .. }));
+    }
 }
 
 #[tokio::test]

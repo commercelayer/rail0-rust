@@ -1,22 +1,24 @@
 use std::time::Duration;
 
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::hints::describe_error;
+use crate::types::{PaymentDetail, Payout};
 
 pub type Result<T, E = Rail0Error> = std::result::Result<T, E>;
 
 /// Everything this SDK can fail with.
 ///
-/// After a WRITE, only `Api`, `InvalidInput` and `RefusedToSign` say that nothing was done. With
-/// any other the request may have been carried out: read the payment or the payout before sending
+/// After a WRITE, only `Api`, `Json`, `InvalidInput` and `RefusedToSign` say that nothing was done.
+/// With any other the request may have been carried out: read the payment or the payout before sending
 /// it again.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Rail0Error {
     /// A non-2xx answer from the gateway.
     #[error("{0}")]
-    Api(ApiError),
+    Api(Box<ApiError>),
 
     /// No answer, or one cut short: connection failure, timeout.
     #[error("HTTP error: {0}")]
@@ -26,8 +28,41 @@ pub enum Rail0Error {
     #[error("the response body was lost after HTTP {status}")]
     LostBody { status: u16 },
 
-    /// A success whose body is not what the SDK expects.
-    #[error("unexpected response: {0}")]
+    /// The gateway, or a proxy in front of it, answered a success the call cannot use.
+    ///
+    /// Not JSON, a list where an object belongs (or the reverse), or an object without its `id`,
+    /// `token` or `nonce`. After a WRITE the operation may have been carried out all the same: read
+    /// the resource back before repeating it. Never retried. The message leaves the body out,
+    /// because it may hold a secret.
+    #[error(
+        "unexpected response to {method} {path} (HTTP {status}): {problem}{}",
+        read_back(method)
+    )]
+    UnexpectedResponse {
+        /// A 2xx.
+        status: u16,
+        method: String,
+        /// The route, without its query string.
+        path: String,
+        problem: String,
+    },
+
+    /// `wait_until_settled` reached its deadline. The operation may still complete.
+    #[error("{kind} {id} is not settled after {timeout:?}: the operation may still complete")]
+    WaitTimeout {
+        /// `"payment"` or `"payout"`.
+        kind: &'static str,
+        /// The id that was waited for.
+        id: String,
+        timeout: Duration,
+        /// The last record read. `None` when every read failed.
+        last: Option<Box<LastRead>>,
+        /// The last read's failure, when the last one failed.
+        source: Option<Box<Rail0Error>>,
+    },
+
+    /// A request that could not be written as JSON. It was not sent.
+    #[error("invalid request: {0}")]
     Json(#[from] serde_json::Error),
 
     /// An argument the SDK cannot use. No request was sent.
@@ -52,6 +87,22 @@ pub enum Rail0Error {
         payout_id: String,
         source: Box<Rail0Error>,
     },
+}
+
+/// What a [`Rail0Error::WaitTimeout`] had read last.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LastRead {
+    Payment(PaymentDetail),
+    Payout(Payout),
+}
+
+fn read_back(method: &str) -> &'static str {
+    match method {
+        "GET" => "",
+        _ => {
+            ". The operation may have been carried out: read the resource back before repeating it"
+        }
+    }
 }
 
 impl Rail0Error {
@@ -84,6 +135,9 @@ pub struct ApiError {
     pub detail: Option<String>,
     /// How long to wait before retrying. Only on a 429 that names a window.
     pub retry_after: Option<Duration>,
+    /// The whole parsed answer, `None` when it was not JSON. Some codes add fields to it, such as
+    /// `payout_id` with `payout_in_progress`. Nothing is removed from it, in `Debug` either.
+    pub body: Option<Value>,
 }
 
 impl ApiError {

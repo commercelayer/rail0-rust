@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
     let payment = merchant.payments.get(id).await?;
     let prepared = merchant.payments.charge_prepare(id, None).await?;
     let operation = TransactionOperation::Charge;
-    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None)?;
+    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None, None)?;
     println!("{}", merchant.payments.charge(id, &raw).await?.status);
     Ok(())
 }

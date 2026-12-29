@@ -1,5 +1,6 @@
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
+use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -10,15 +11,16 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::crypto::is_address;
 use crate::error::{ApiError, Rail0Error, Result};
 use crate::path::with_query;
 use crate::requests::{Page, PageLinks, PageMeta};
+use crate::types::Transaction;
 
 /// One log record, emitted per request attempt.
 ///
 /// The bodies are the real ones: a login answer carries the token and a submit the signed
-/// transaction. Leave them out of any log you keep.
-#[derive(Debug)]
+/// transaction. Leave them out of any log you keep. `Debug` masks them, by field name.
 pub struct LogEntry {
     pub method: String,
     pub url: String,
@@ -32,6 +34,51 @@ pub struct LogEntry {
     /// 1-based attempt number. Set only when retries are on.
     pub attempt: Option<u32>,
     pub will_retry: bool,
+}
+
+impl fmt::Debug for LogEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LogEntry")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("duration", &self.duration)
+            .field("request_body", &self.request_body.as_ref().map(masked))
+            .field("status", &self.status)
+            .field("response_body", &self.response_body.as_ref().map(masked))
+            .field("error", &self.error)
+            .field("attempt", &self.attempt)
+            .field("will_retry", &self.will_retry)
+            .finish()
+    }
+}
+
+/// A copy of a body with the values of the secret fields masked, at any depth.
+///
+/// A payment's `token` is an address, and is shown.
+fn masked(value: &Value) -> Value {
+    const SECRETS: [&str; 6] = [
+        "token",
+        "shared_secret",
+        "signature",
+        "signed_transaction",
+        "message",
+        "private_key",
+    ];
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| {
+                match SECRETS.contains(&name.as_str())
+                    && !(name == "token" && value.as_str().is_some_and(is_address))
+                {
+                    true => (name.clone(), "[redacted]".into()),
+                    false => (name.clone(), masked(value)),
+                }
+            })
+            .collect(),
+        Value::Array(items) => items.iter().map(masked).collect(),
+        other => other.clone(),
+    }
 }
 
 /// Called once per request attempt.
@@ -169,8 +216,23 @@ impl HttpClient {
         }
     }
 
+    /// GETs an object.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.call(Method::GET, path, None, None).await
+    }
+
+    /// GETs an object in ONE attempt, which lasts at most `limit`.
+    pub async fn get_within<T: DeserializeOwned>(&self, path: &str, limit: Duration) -> Result<T> {
+        let request = Request {
+            limit: Some(limit),
+            ..Request::new(Method::GET, path)
+        };
+        Ok(self.send(request, object).await?.0)
+    }
+
+    /// GETs an array that is not paged.
+    pub async fn get_rows<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        Ok(self.send(Request::new(Method::GET, path), rows).await?.0)
     }
 
     pub async fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
@@ -178,12 +240,26 @@ impl HttpClient {
         self.call(Method::POST, path, Some(body), None).await
     }
 
+    /// A POST without the Authorization header, whatever session is held.
+    pub async fn post_anonymous<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T> {
+        let request = Request {
+            body: Some(serde_json::to_value(body)?),
+            anonymous: true,
+            ..Request::new(Method::POST, path)
+        };
+        Ok(self.send(request, object).await?.0)
+    }
+
     pub async fn patch<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
         let body = serde_json::to_value(body)?;
         self.call(Method::PATCH, path, Some(body), None).await
     }
 
-    /// A request whose body, if any, is already JSON.
+    /// A request whose body, if any, is already JSON, and whose answer is an object.
     pub async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -191,13 +267,44 @@ impl HttpClient {
         body: Option<Value>,
         idempotency_key: Option<&str>,
     ) -> Result<T> {
-        let (value, _) = self.send(method, path, body, idempotency_key).await?;
-        Ok(serde_json::from_value(value)?)
+        let request = Request {
+            body,
+            idempotency_key,
+            ..Request::new(method, path)
+        };
+        Ok(self.send(request, object).await?.0)
+    }
+
+    /// Phase 1 of a refund, the one answer without its `id`: it is left empty.
+    pub async fn prepare_refund(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        idempotency_key: Option<&str>,
+    ) -> Result<Transaction> {
+        let request = Request {
+            body,
+            idempotency_key,
+            ..Request::new(Method::POST, path)
+        };
+        let read = |value: &Value| {
+            let mut fields = value
+                .as_object()
+                .ok_or("the body is not an object")?
+                .clone();
+            fields.entry("id").or_insert_with(|| "".into());
+            parse(&Value::Object(fields))
+        };
+        Ok(self.send(request, read).await?.0)
     }
 
     /// A request whose answer says nothing beyond its success.
     pub async fn run(&self, method: Method, path: &str, body: Option<Value>) -> Result<()> {
-        self.send(method, path, body, None).await.map(|_| ())
+        let request = Request {
+            body,
+            ..Request::new(method, path)
+        };
+        self.send(request, |_| Ok(())).await.map(|_| ())
     }
 
     /// GETs a list. The gateway answers a bare JSON array and pages in its headers.
@@ -207,8 +314,7 @@ impl HttpClient {
         filters: &impl Serialize,
     ) -> Result<Page<T>> {
         let path = with_query(route, filters)?;
-        let (value, headers) = self.send(Method::GET, &path, None, None).await?;
-        let data: Vec<T> = serde_json::from_value(value)?;
+        let (data, headers) = self.send(Request::new(Method::GET, &path), rows).await?;
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let number = |name: &str, fallback: u64| {
             text(name)
@@ -230,28 +336,46 @@ impl HttpClient {
         Ok(Page { data, meta })
     }
 
-    async fn send(
+    /// Sends a request, with the retries it may have. `read` turns the body of a success into the
+    /// answer, or says what is wrong with it.
+    async fn send<T>(
         &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        idempotency_key: Option<&str>,
-    ) -> Result<(Value, HeaderMap)> {
+        request: Request<'_>,
+        read: impl Fn(&Value) -> std::result::Result<T, String>,
+    ) -> Result<(T, HeaderMap)> {
         let options = &self.options;
-        let url = format!("{}{path}", options.base_url);
+        let method = &request.method;
+        let url = format!("{}{}", options.base_url, request.path);
         // retry_on_429 allows one retry on its own: needing max_retries as well would make the
         // flag a silent no-op.
-        let budget = options.max_retries.max(u32::from(options.retry_on_429));
+        let budget = match request.limit {
+            Some(_) => 0,
+            None => options.max_retries.max(u32::from(options.retry_on_429)),
+        };
         let mut attempt = 0;
         loop {
             attempt += 1;
             let start = Instant::now();
-            let exchange = self
-                .exchange(&method, &url, body.as_ref(), idempotency_key)
-                .await;
+            let exchange = self.exchange(&request, &url).await;
+            let unexpected = |problem| Rail0Error::UnexpectedResponse {
+                status: exchange.status.map_or(0, |s| s.as_u16()),
+                method: method.to_string(),
+                path: request.path.split('?').next().unwrap_or_default().into(),
+                problem,
+            };
+            let result = match exchange.result {
+                Ok(Answer::Json(headers)) => {
+                    let body = exchange.body.as_ref().unwrap_or(&Value::Null);
+                    read(body)
+                        .map(|answer| (answer, headers))
+                        .map_err(unexpected)
+                }
+                Ok(Answer::NotJson) => Err(unexpected("the body is not JSON".into())),
+                Err(err) => Err(err),
+            };
 
             let left = attempt <= budget;
-            let wait = match &exchange.result {
+            let wait = match &result {
                 // The one status to retry, whatever the method: the gateway refuses it before the
                 // request reaches the application, so nothing ran and nothing can run twice.
                 Err(Rail0Error::Api(err)) if err.status == 429 && options.retry_on_429 && left => {
@@ -265,7 +389,7 @@ impl HttpClient {
                 }
                 // Only a read is asked again. A write that got no answer may have been carried out
                 // all the same, and repeating it can do the work twice.
-                Err(err) if method == Method::GET && left && is_network(err) => {
+                Err(err) if *method == Method::GET && left && is_network(err) => {
                     Some(backoff(options.retry_delay, attempt))
                 }
                 _ => None,
@@ -276,46 +400,41 @@ impl HttpClient {
                     method: method.to_string(),
                     url: url.clone(),
                     duration: start.elapsed(),
-                    request_body: body.clone(),
+                    request_body: request.body.clone(),
                     status: exchange.status.map(|s| s.as_u16()),
-                    response_body: exchange.body.clone(),
-                    error: exchange.result.as_ref().err().map(ToString::to_string),
+                    response_body: exchange.body,
+                    error: result.as_ref().err().map(ToString::to_string),
                     attempt: (budget > 0).then_some(attempt),
                     will_retry: wait.is_some(),
                 });
             }
             match wait {
                 Some(wait) => tokio::time::sleep(wait).await,
-                None => {
-                    let headers = exchange.result?;
-                    return Ok((exchange.body.unwrap_or_default(), headers));
-                }
+                None => return result,
             }
         }
     }
 
     /// One attempt. The timeout covers the body too.
-    async fn exchange(
-        &self,
-        method: &Method,
-        url: &str,
-        body: Option<&Value>,
-        idempotency_key: Option<&str>,
-    ) -> Exchange {
+    async fn exchange(&self, call: &Request<'_>, url: &str) -> Exchange {
+        let timeout = self.options.timeout;
         let mut request = self
             .client
-            .request(method.clone(), url)
-            .timeout(self.options.timeout);
+            .request(call.method.clone(), url)
+            .timeout(call.limit.map_or(timeout, |limit| limit.min(timeout)));
         {
             let headers = self.headers.read().unwrap_or_else(PoisonError::into_inner);
             for (name, value) in headers.iter() {
+                if call.anonymous && name.eq_ignore_ascii_case("authorization") {
+                    continue;
+                }
                 request = request.header(name, value);
             }
         }
-        if let Some(key) = idempotency_key {
+        if let Some(key) = call.idempotency_key {
             request = request.header("Idempotency-Key", key);
         }
-        if let Some(body) = body {
+        if let Some(body) = &call.body {
             request = request
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string());
@@ -336,7 +455,7 @@ impl HttpClient {
             return Exchange {
                 status: Some(status),
                 body,
-                result: Err(Rail0Error::Api(error)),
+                result: Err(Rail0Error::Api(Box::new(error))),
             };
         }
         let bytes = match bytes {
@@ -347,7 +466,7 @@ impl HttpClient {
             // Only a 204 has nothing to say. Any other success carries JSON, and answering nothing
             // would read as "done" on a submit and as "no results" on a list.
             let result = match status {
-                StatusCode::NO_CONTENT => Ok(headers),
+                StatusCode::NO_CONTENT => Ok(Answer::Json(headers)),
                 _ => Err(Rail0Error::LostBody {
                     status: status.as_u16(),
                 }),
@@ -358,21 +477,87 @@ impl HttpClient {
                 result,
             };
         }
-        match serde_json::from_slice(&bytes) {
-            Ok(body) => Exchange {
-                status: Some(status),
-                body: Some(body),
-                result: Ok(headers),
-            },
-            Err(err) => Exchange::failed(Some(status), err.into()),
+        let body = serde_json::from_slice(&bytes).ok();
+        Exchange {
+            status: Some(status),
+            result: Ok(match body {
+                Some(_) => Answer::Json(headers),
+                None => Answer::NotJson,
+            }),
+            body,
         }
     }
+}
+
+/// What a method asks the transport for.
+struct Request<'a> {
+    method: Method,
+    path: &'a str,
+    body: Option<Value>,
+    idempotency_key: Option<&'a str>,
+    /// Leaves the Authorization header out.
+    anonymous: bool,
+    /// One attempt, of at most this long.
+    limit: Option<Duration>,
+}
+
+impl<'a> Request<'a> {
+    fn new(method: Method, path: &'a str) -> Self {
+        Self {
+            method,
+            path,
+            body: None,
+            idempotency_key: None,
+            anonymous: false,
+            limit: None,
+        }
+    }
+}
+
+/// A success: its headers, or a body that cannot be read.
+enum Answer {
+    Json(HeaderMap),
+    NotJson,
 }
 
 struct Exchange {
     status: Option<StatusCode>,
     body: Option<Value>,
-    result: Result<HeaderMap>,
+    result: Result<Answer>,
+}
+
+/// Reads the answer of a call that expects an object.
+fn object<T: DeserializeOwned>(value: &Value) -> std::result::Result<T, String> {
+    // Checked here because serde fills a struct from an array too, by position.
+    let Some(fields) = value.as_object() else {
+        return Err("the body is not an object".into());
+    };
+    for key in ["id", "token", "nonce"] {
+        if fields.get(key).and_then(Value::as_str) == Some("") {
+            return Err(format!("the body has no {key}"));
+        }
+    }
+    parse(value)
+}
+
+/// Reads the answer of a call that expects an array of objects.
+fn rows<T: DeserializeOwned>(value: &Value) -> std::result::Result<Vec<T>, String> {
+    match value.as_array() {
+        Some(rows) if rows.iter().all(Value::is_object) => parse(value),
+        Some(_) => Err("the body is not an array of objects".into()),
+        None => Err("the body is not an array".into()),
+    }
+}
+
+/// serde quotes the value it cannot read, which may be a secret: only the name of a missing field
+/// is kept from its message.
+fn parse<T: DeserializeOwned>(value: &Value) -> std::result::Result<T, String> {
+    T::deserialize(value).map_err(
+        |err| match err.to_string().strip_prefix("missing field `") {
+            Some(rest) => format!("the body has no {}", rest.split('`').next().unwrap_or(rest)),
+            None => "a field of the body has another type".into(),
+        },
+    )
 }
 
 impl Exchange {
@@ -385,13 +570,16 @@ impl Exchange {
     }
 }
 
-fn is_network(err: &Rail0Error) -> bool {
+pub(crate) fn is_network(err: &Rail0Error) -> bool {
     match err {
         Rail0Error::Http(err) => !err.is_builder() && !err.is_redirect(),
         Rail0Error::LostBody { .. } => true,
         _ => false,
     }
 }
+
+/// A longer Retry-After is a mistake and not an instruction.
+const LONGEST_RETRY_AFTER: Duration = Duration::from_secs(86_400);
 
 /// The gateway's `{code, title, detail}`, or the same shape for a proxy's HTML page.
 fn api_error(status: StatusCode, headers: &HeaderMap, body: Option<&Value>) -> ApiError {
@@ -409,7 +597,9 @@ fn api_error(status: StatusCode, headers: &HeaderMap, body: Option<&Value>) -> A
         retry_after: headers
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.trim().parse().ok())
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .filter(|wait| *wait <= LONGEST_RETRY_AFTER),
+        body: body.cloned(),
     }
 }
 

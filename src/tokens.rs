@@ -14,6 +14,6 @@ impl TokensClient {
     ///
     /// Filter by `active` to offer only what a new payment can use.
     pub async fn list(&self, filters: &TokenFilters) -> Result<Vec<Token>> {
-        self.0.get(&with_query("/tokens", filters)?).await
+        self.0.get_rows(&with_query("/tokens", filters)?).await
     }
 }

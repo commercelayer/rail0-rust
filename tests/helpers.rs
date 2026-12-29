@@ -14,6 +14,8 @@ fn to_base_units_is_exact() {
         ("0.0", 6, "0"),
         ("12", 0, "12"),
         ("007", 0, "7"),
+        ("10.50000000", 6, "10500000"),
+        ("1.000", 0, "1"),
     ] {
         assert_eq!(to_base_units(human, decimals).unwrap(), want, "{human}");
     }
@@ -25,7 +27,7 @@ fn to_base_units_is_exact() {
         "1e3",
         "1,5",
         "٣",
-        "1.0000000",
+        "10.5000001",
         "1.2.3",
     ] {
         assert!(to_base_units(bad, 6).is_err(), "{bad}");
@@ -124,6 +126,22 @@ fn stablecoins() {
     assert!(eip3009_tokens("arc-testnet")
         .iter()
         .any(|t| t.symbol == "USDC"));
+    assert_eq!(chain_info("arc").unwrap().chain_id, 5042);
+    let arc: Vec<_> = eip3009_tokens("arc")
+        .iter()
+        .map(|t| (t.symbol, t.address, t.decimals))
+        .collect();
+    assert_eq!(
+        arc,
+        [
+            ("USDC", "0x3600000000000000000000000000000000000000", 6),
+            ("EURC", "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1", 6),
+        ]
+    );
+    let celo = eip3009_tokens("celo");
+    assert!(celo
+        .iter()
+        .any(|t| t.address == "0xcebA9300f2b948710d2653dD7B07f33A8B32118C"));
     assert!(STABLECOINS
         .iter()
         .flat_map(|c| c.tokens)
@@ -134,11 +152,37 @@ fn stablecoins() {
 fn hints() {
     assert!(describe_error("not_payee").is_some());
     assert!(describe_error("nope").is_none());
+    for code in [
+        "account_required",
+        "default_payment_method",
+        "fee_changed",
+        "foreign_transaction_hash",
+        "invalid_payment_windows",
+        "invalid_token",
+        "missing_authorization",
+        "payout_fee_above_prepared",
+        "payout_in_progress",
+        "token_expired",
+        "token_revoked",
+        // The onboarding codes of auth.signup and auth.claim.
+        "account_email_taken",
+        "account_name_taken",
+        "account_wallet_taken",
+        "email_domain_not_allowed",
+        "email_provider_not_configured",
+        "onboarding_link_expired",
+        "onboarding_link_invalid",
+        "onboarding_link_superseded",
+        "onboarding_unavailable",
+        "terms_required",
+    ] {
+        assert!(describe_error(code).is_some(), "{code}");
+    }
 }
 
 #[test]
 fn values_a_later_gateway_adds_are_kept() {
-    let text = r#"{"status": "frozen", "chain_id": 1, "amount": null, "new_field": 1}"#;
+    let text = r#"{"id": "p", "in_flight": true, "status": "frozen", "chain_id": 1, "amount": null, "new_field": 1}"#;
     let payment: Payment = serde_json::from_str(text).unwrap();
     assert_eq!(payment.status, PaymentStatus::Unrecognized("frozen".into()));
     assert_eq!(
@@ -146,6 +190,72 @@ fn values_a_later_gateway_adds_are_kept() {
         ("frozen", "")
     );
     assert_eq!(serde_json::to_value(&payment).unwrap()["status"], "frozen");
+}
+
+#[test]
+fn a_key_field_that_is_missing_is_not_defaulted() {
+    let payment = r#"{"id": "p", "status": "captured"}"#;
+    let error = serde_json::from_str::<PaymentDetail>(payment).unwrap_err();
+    assert!(error.to_string().contains("in_flight"), "{error}");
+    assert!(serde_json::from_str::<Payment>(r#"{"in_flight": false}"#).is_err());
+    assert!(serde_json::from_str::<Session>(r#"{"token": null}"#).is_err());
+    assert!(serde_json::from_str::<Nonce>("{}").is_err());
+}
+
+#[test]
+fn debug_shows_no_secret() {
+    let secret = || "S3CRET".to_owned();
+    let shown = [
+        format!(
+            "{:?}",
+            Session {
+                token: secret(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            WebhookWithSecret {
+                shared_secret: secret(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            SiweProof {
+                message: secret(),
+                signature: secret(),
+            }
+        ),
+        format!(
+            "{:?}",
+            ClaimRequest {
+                token: secret(),
+                message: secret(),
+                signature: secret(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            CreateWalletRequest {
+                message: secret(),
+                signature: secret(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            PrepareRequest {
+                signature: Some(secret()),
+                ..Default::default()
+            }
+        ),
+    ];
+    for text in shown {
+        assert!(!text.contains("S3CRET"), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+    }
 }
 
 #[test]

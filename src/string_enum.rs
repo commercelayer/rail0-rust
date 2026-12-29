@@ -58,6 +58,21 @@ macro_rules! string_enum {
 }
 pub(crate) use string_enum;
 
+/// `Debug` for a struct with secrets: they print as `[redacted]`.
+macro_rules! redacted_debug {
+    ($name:ident { $($field:ident),* } secret { $($secret:ident),+ }) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name))
+                    $(.field(stringify!($field), &self.$field))*
+                    $(.field(stringify!($secret), &format_args!("[redacted]")))+
+                    .finish()
+            }
+        }
+    };
+}
+pub(crate) use redacted_debug;
+
 /// Reads `null` as the type's default. The OpenAPI does not mark every nullable field, and one
 /// unexpected null must not lose an answer.
 pub(crate) fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>

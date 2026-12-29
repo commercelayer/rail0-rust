@@ -121,6 +121,17 @@ pub fn describe_error(code: &str) -> Option<&'static str> {
         "foreign_transfer" => "the mined transaction did not carry this payout's ERC-20 Transfer — nothing was paid to the destination by it",
         "dropped" => "the transfer was not mined and its nonce was spent by another transaction — if a replacement paid it, report that hash via payouts.submit_by_hash",
         "cancelled" => "the payout was cancelled before it was signed — prepare a new one",
+        "default_payment_method" => "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
+        "invalid_payment_windows" => "a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day",
+        "foreign_transaction_hash" => "the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast",
+        "missing_authorization" => "this endpoint needs a session — sign in first",
+        "invalid_token" => "the bearer token could not be verified — sign in again",
+        "token_expired" => "the session token has expired — sign in again",
+        "token_revoked" => "this session was signed out — sign in again",
+        "account_required" => "the signed-in wallet is not attached to an account, and this endpoint needs one",
+        "payout_in_progress" => "a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed",
+        "payout_fee_above_prepared" => "the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again",
+        "fee_changed" => "the network fee moved while the payout was being prepared — prepare it again",
         _ => return None,
     })
 }

@@ -4,8 +4,6 @@
 //! authorizes it (funds to escrow) and captures it (escrow to merchant). Instead of a capture, the
 //! merchant can void it; once the authorization has expired, either party can release it.
 
-use std::time::Duration;
-
 use rail0::*;
 
 const BASE_URL: &str = "https://api.rail0.xyz";
@@ -21,17 +19,6 @@ fn client() -> Rail0Client {
         base_url: BASE_URL.into(),
         ..Default::default()
     })
-}
-
-/// Waits until no transaction of the payment is on its way.
-async fn settle(client: &Rail0Client, id: &str) -> Result<PaymentDetail> {
-    loop {
-        let payment = client.payments.get(id).await?;
-        if !payment.in_flight {
-            return Ok(payment);
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
 }
 
 #[tokio::main]
@@ -61,16 +48,29 @@ async fn main() -> Result<()> {
     let payment = merchant.payments.get(id).await?;
     let prepared = merchant.payments.authorize_prepare(id, None).await?;
     let operation = TransactionOperation::Authorize;
-    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None)?;
+    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None, None)?;
     merchant.payments.authorize(id, &raw).await?;
-    settle(&merchant, id).await?;
+    let wait = WaitOptions::default();
+    let authorized = merchant.payments.wait_until_settled(id, &wait).await?;
+    if authorized.status != PaymentStatus::Authorized {
+        // Settled does not mean successful.
+        panic!("not authorized: {:?}", authorized.last_error_code);
+    }
 
     // 3. The merchant captures, once the goods are on their way.
     let prepared = merchant.payments.capture_prepare(id, AMOUNT, None).await?;
     let operation = TransactionOperation::Capture;
-    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, Some(AMOUNT))?;
+    let raw = sign_transaction(
+        &merchant_key,
+        &prepared,
+        &payment,
+        operation,
+        Some(AMOUNT),
+        None,
+    )?;
     merchant.payments.capture(id, &raw).await?;
 
-    println!("{}", settle(&merchant, id).await?.status);
+    let captured = merchant.payments.wait_until_settled(id, &wait).await?;
+    println!("{}", captured.status);
     Ok(())
 }

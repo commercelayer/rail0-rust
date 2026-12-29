@@ -7,11 +7,13 @@ use serde_json::{json, Value};
 const OTHER: &str = "0x9999999999999999999999999999999999999999";
 
 fn payment() -> PaymentDetail {
-    read(&vectors()["payment"])
+    payment_with("in_flight", json!(false))
 }
 
 fn payment_with(field: &str, value: Value) -> PaymentDetail {
     let mut payment = vectors()["payment"].clone();
+    payment["id"] = json!("p1");
+    payment["in_flight"] = json!(false);
     payment[field] = value;
     read(&payment)
 }
@@ -49,9 +51,22 @@ fn keys() {
     assert_eq!(key().address(), v["address"]);
     let bare = &v["private_key"].as_str().unwrap()[2..];
     assert_eq!(bare.parse::<PrivateKey>().unwrap().address(), v["address"]);
-    for bad in ["0x1".into(), "zz".repeat(32), "0".repeat(64), "".into()] {
+    let digits = "ab".repeat(32);
+    for bad in [
+        "0x1".into(),
+        "zz".repeat(32),
+        "0".repeat(64),
+        "".into(),
+        "ab".repeat(31),
+        "ab".repeat(33),
+        format!(" {digits}"),
+        format!("{digits}\n"),
+        format!("0X{digits}"),
+        format!("0x0x{digits}"),
+    ] {
         let message = bad.parse::<PrivateKey>().unwrap_err().to_string();
         assert!(bad.is_empty() || !message.contains(&bad), "{message}");
+        assert!(!message.contains("abab"), "{message}");
     }
     let shown = format!("{:?}", key());
     assert!(!shown.contains(&bare[..8]), "{shown}");
@@ -114,6 +129,7 @@ fn transaction_signatures() {
             &payment(),
             operation.as_str(),
             amount_for(operation),
+            None,
         );
         assert_eq!(raw.unwrap(), v["raw"], "{operation}");
     }
@@ -135,6 +151,7 @@ fn payout_signature() {
         amount: Some("11.00"),
         decimals: Some(6),
         max_amount: Some("11000000"),
+        max_fee_wei: None,
     };
     let raw = sign_payout_transaction(&key(), &payout, &checks);
     assert_eq!(raw.unwrap(), v["raw"]);
@@ -175,7 +192,14 @@ fn refused_transactions() {
         (json!({"gas_limit": "many"}), "malformed"),
     ] {
         let tx = prepared(patched(&unsigned("void"), &changes));
-        let raw = sign_transaction(&key(), &tx, &payment(), TransactionOperation::Void, None);
+        let raw = sign_transaction(
+            &key(),
+            &tx,
+            &payment(),
+            TransactionOperation::Void,
+            None,
+            None,
+        );
         refused(raw, message);
     }
 }
@@ -183,7 +207,14 @@ fn refused_transactions() {
 #[test]
 fn refused_operations_and_amounts() {
     let check = |prepared: &str, operation: &str, amount, payment: &PaymentDetail| {
-        verify_unsigned_transaction(Some(&unsigned(prepared)), payment, operation, amount, None)
+        verify_unsigned_transaction(
+            Some(&unsigned(prepared)),
+            payment,
+            operation,
+            amount,
+            None,
+            None,
+        )
     };
     let p = &payment();
     refused(
@@ -199,8 +230,8 @@ fn refused_operations_and_amounts() {
         "capture 500000 base units but you asked for 400000",
     );
     refused(
-        check("capture", "capture", Some("0.50000000"), p),
-        "8 decimal places",
+        check("capture", "capture", Some("0.5000001"), p),
+        "7 decimal places",
     );
     refused(check("void", "approve", None, p), "no known RAIL0 function");
 
@@ -229,7 +260,7 @@ fn refused_operations_and_amounts() {
         (None, "no unsigned transaction"),
     ] {
         refused(
-            verify_unsigned_transaction(bad, p, "void", None, None),
+            verify_unsigned_transaction(bad, p, "void", None, None, None),
             message,
         );
     }
@@ -344,7 +375,7 @@ fn refused_payouts() {
             amount,
             decimals,
             max_amount,
-            destination: None,
+            ..Default::default()
         };
         refused(sign_payout_transaction(&key(), &good, &checks), message);
     }
@@ -372,5 +403,82 @@ fn refused_payouts() {
     refused(
         verify_payout_transaction(&signed, &PayoutChecks::default(), None),
         "no unsigned transaction",
+    );
+}
+
+// ── The cap on the network fee ───────────────────────────────────────
+
+/// Gas limit × maximum fee per gas.
+fn fee_of(unsigned: &str) -> u128 {
+    let tx: Value = serde_json::from_str(unsigned).unwrap();
+    let number = |name: &str| -> u128 {
+        let text = tx[name].to_string();
+        text.trim_matches('"').parse().unwrap()
+    };
+    number("gas_limit") * number("max_fee_per_gas")
+}
+
+#[test]
+fn the_network_fee_is_capped() {
+    let void = unsigned("void");
+    let sign = |text: String, limit| {
+        let void = TransactionOperation::Void;
+        sign_transaction(&key(), &prepared(text), &payment(), void, None, Some(limit))
+    };
+    let fee = fee_of(&void);
+    assert_eq!(
+        sign(void.clone(), fee).unwrap(),
+        vectors()["transactions"]["void"]["raw"]
+    );
+    let limit = fee - 1;
+    refused(
+        sign(void.clone(), limit),
+        &format!("the network fee could reach {fee} wei, above your limit of {limit}"),
+    );
+    refused(sign(void.clone(), 0), "above your limit of 0");
+    for field in ["gas_limit", "max_fee_per_gas"] {
+        for value in [json!(null), json!(""), json!("x"), json!(-1), json!(1.5)] {
+            let mut changes = json!({});
+            changes[field] = value;
+            refused(
+                sign(patched(&void, &changes), u128::MAX),
+                "cannot check the network fee",
+            );
+        }
+    }
+    // Beyond 128 bits, and beyond 256: exact, and never wrapped into a small one.
+    let max = format!("0x{}", "f".repeat(64));
+    for (gas, price, fee) in [
+        (
+            json!("0x10000000000000000"),
+            json!("0x10000000000000000"),
+            "340282366920938463463374607431768211456",
+        ),
+        (
+            json!(max),
+            json!(2),
+            "231584178474632390847141970017375815706539969331281128078915168015826259279870",
+        ),
+    ] {
+        let changes = json!({"gas_limit": gas, "max_fee_per_gas": price});
+        refused(
+            sign(patched(&void, &changes), u128::MAX),
+            &format!("could reach {fee} wei"),
+        );
+    }
+}
+
+#[test]
+fn the_network_fee_of_a_payout_is_capped() {
+    let payout: Payout = read(&vectors()["payout"]["payout"]);
+    let fee = fee_of(payout.unsigned_transaction.as_ref().unwrap());
+    let checks = |limit| PayoutChecks {
+        max_fee_wei: Some(limit),
+        ..Default::default()
+    };
+    assert!(sign_payout_transaction(&key(), &payout, &checks(fee)).is_ok());
+    refused(
+        sign_payout_transaction(&key(), &payout, &checks(fee - 1)),
+        "above your limit of",
     );
 }

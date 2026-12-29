@@ -3,13 +3,15 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::crypto::PrivateKey;
-use crate::error::{Rail0Error, Result};
+use crate::error::{LastRead, Rail0Error, Result};
 use crate::http::HttpClient;
+use crate::paging::Pager;
 use crate::path::path;
 use crate::requests::{Page, Paging, PayoutFilters, PreparePayoutRequest};
 use crate::signing::sign_payout_transaction;
 use crate::tx_verify::{verify_payout_transaction, PayoutChecks};
-use crate::types::{Payout, PayoutEvent, PayoutPurpose};
+use crate::types::{Payout, PayoutEvent, PayoutPurpose, PayoutStatus};
+use crate::waiting::{wait_until, WaitOptions};
 
 /// Transfers from the account's wallets to its payout destinations.
 ///
@@ -23,6 +25,36 @@ impl PayoutsClient {
     /// Newest first.
     pub async fn list(&self, filters: &PayoutFilters) -> Result<Page<Payout>> {
         self.0.list("/payouts", filters).await
+    }
+
+    /// Every payout that matches, newest first, read by cursor a page at a time.
+    ///
+    /// The filters are the ones of `list`, without a `page`. `after` starts from a cursor.
+    pub fn list_all(&self, filters: &PayoutFilters) -> Result<Pager<Payout>> {
+        Pager::new(self.0.clone(), "/payouts", filters, Some(""))
+    }
+
+    /// Reads the payout until its status is `Confirmed` or `Failed`, and returns it.
+    ///
+    /// Look at which one it is, and at `error_code`. A payout that was never submitted stays
+    /// `Pending`, so the wait ends with [`Rail0Error::WaitTimeout`]. The rest is as in
+    /// [`payments.wait_until_settled`](crate::PaymentsClient::wait_until_settled).
+    pub async fn wait_until_settled(&self, id: &str, options: &WaitOptions) -> Result<Payout> {
+        let route = path("/payouts/{}", &[id])?;
+        wait_until(
+            "payout",
+            id,
+            options,
+            |limit| self.0.get_within(&route, limit),
+            |payout: &Payout| {
+                matches!(
+                    payout.status,
+                    PayoutStatus::Confirmed | PayoutStatus::Failed
+                )
+            },
+            LastRead::Payout,
+        )
+        .await
     }
 
     pub async fn get(&self, id: &str) -> Result<Payout> {
@@ -90,7 +122,7 @@ impl PayoutsClient {
     /// It is held to `params` (the destination, the purpose and a decimal `amount`, which needs
     /// `checks.decimals` from your own records) and to `checks`. For `"all"` or a proof the gateway
     /// decides the amount: cap it with `checks.max_amount`. Pass `checks.destination` to check the
-    /// chain, the token and the address too.
+    /// chain, the token and the address too, and `checks.max_fee_wei` to cap the network fee.
     ///
     /// Fails with [`Rail0Error::PayoutSubmit`] when the submit does: the transfer may be on its
     /// way, so look at that payout before sending another one.

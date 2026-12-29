@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::string_enum::{or_default, string_enum};
+use crate::string_enum::{or_default, redacted_debug, string_enum};
 
 string_enum! {
 PaymentStatus {
@@ -311,10 +311,9 @@ pub struct Nonce {
 /// require an account must treat a null `account_id` as not-allowed. A session whose account
 /// holds the operator grant additionally carries `admin: true` (the Session::Admin variant);
 /// a standard or account-less session has no admin/role field at all.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// JWT bearer token.
-    #[serde(default, deserialize_with = "or_default")]
     pub token: String,
     /// Resolved wallet address.
     #[serde(default, deserialize_with = "or_default")]
@@ -326,6 +325,8 @@ pub struct Session {
     #[serde(default, deserialize_with = "or_default")]
     pub expires_at: String,
 }
+
+redacted_debug! { Session { address, account_id, name, expires_at } secret { token } }
 
 /// The RAIL0 deployment a NEW payment on this chain is opened against — what escrows the
 /// payer's funds, and which version of it. Nothing here is a disclosure: the address is
@@ -425,7 +426,6 @@ pub struct Token {
 /// A merchant's wallet, as the account's own wallet routes return it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wallet {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub address: String,
@@ -458,7 +458,6 @@ pub struct WalletTokenHolding {
 /// — the wallet is still returned, never omitted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WalletWithTokens {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub address: String,
@@ -620,7 +619,6 @@ pub struct EmailNotificationOptions {
 /// plus `admin` instead, which is a different shape and not this one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Account {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub name: String,
@@ -653,7 +651,6 @@ pub struct Account {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Transaction {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub payment_id: String,
@@ -733,7 +730,6 @@ pub struct Transaction {
 /// token's `decimals`, and whether a transaction is `in_flight`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Payment {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub contract_id: String,
@@ -800,7 +796,6 @@ pub struct Payment {
     /// `confirmed`/`failed`. While true the mirrored balances are about to move, so a client
     /// should disable further actions on the payment. Carried by list rows too, which embed no
     /// transactions; computed for a whole page in one query.
-    #[serde(default, deserialize_with = "or_default")]
     pub in_flight: bool,
     /// Decoded reason of the last failed on-chain attempt; null once the payment makes forward
     /// progress. Non-null means the latest attempt failed.
@@ -827,7 +822,6 @@ pub struct Payment {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaymentDetail {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub contract_id: String,
@@ -894,7 +888,6 @@ pub struct PaymentDetail {
     /// `confirmed`/`failed`. While true the mirrored balances are about to move, so a client
     /// should disable further actions on the payment. Carried by list rows too, which embed no
     /// transactions; computed for a whole page in one query.
-    #[serde(default, deserialize_with = "or_default")]
     pub in_flight: bool,
     /// Decoded reason of the last failed on-chain attempt; null once the payment makes forward
     /// progress. Non-null means the latest attempt failed.
@@ -937,7 +930,6 @@ Payee = "payee",
 /// Buyer-driven, signal-only dispute lifecycle (no fund effect).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Dispute {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub payment_id: String,
@@ -978,7 +970,6 @@ pub struct Dispute {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PayoutDestination {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub wallet_id: String,
@@ -1011,6 +1002,9 @@ pub struct PayoutDestination {
     /// `min_amount` in human decimals (the token's decimals); null when there is no minimum, or
     /// when the token left the catalog.
     pub min_amount_formatted: Option<String>,
+    /// The proof transfer the destination is verified with: the latest one prepared, unless the
+    /// one already named counts (confirmed, and at least `min_amount`) — a second proof
+    /// prepared and never sent does not replace one that landed.
     pub proof_payout_id: Option<String>,
     pub verified_at: Option<String>,
     pub disabled_at: Option<String>,
@@ -1073,7 +1067,6 @@ pub struct PayoutReserves {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Payout {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub destination_id: String,
@@ -1152,7 +1145,6 @@ pub struct Payout {
 /// records. Append-only.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PayoutEvent {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub action: PayoutEventAction,
@@ -1210,7 +1202,6 @@ pub struct Event {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Webhook {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub name: String,
@@ -1232,9 +1223,8 @@ pub struct Webhook {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebhookWithSecret {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub name: String,
@@ -1258,6 +1248,8 @@ pub struct WebhookWithSecret {
     pub shared_secret: String,
 }
 
+redacted_debug! { WebhookWithSecret { id, name, callback_url, topics, active, circuit_state, circuit_failure_count, created_at, updated_at } secret { shared_secret } }
+
 /// What the callback did with a test event (POST /webhooks/{id}/test).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebhookTestResult {
@@ -1277,7 +1269,6 @@ pub struct WebhookTestResult {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventCallback {
-    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub webhook_id: String,

@@ -123,3 +123,115 @@ async fn other_proofs_have_their_own_statement() {
     );
     route.assert_async().await;
 }
+
+#[tokio::test]
+async fn an_answer_without_a_token_keeps_the_current_one() {
+    for body in [
+        r#"{"address": "0x"}"#,
+        r#"{"token": null}"#,
+        r#"{"token": ""}"#,
+        r#"["jwt"]"#,
+    ] {
+        let mut server = mockito::Server::new_async().await;
+        for route in ["/auth", "/claim"] {
+            server
+                .mock("POST", route)
+                .with_body(body)
+                .create_async()
+                .await;
+        }
+        let next = server
+            .mock("GET", "/tokens")
+            .match_header("authorization", "Bearer old")
+            .with_body("[]")
+            .create_async()
+            .await;
+        let c = client(&server.url());
+        c.set_auth_token(Some("old"));
+        for error in [
+            c.auth.verify("m", "s").await.unwrap_err(),
+            c.auth.claim(&Default::default()).await.unwrap_err(),
+        ] {
+            let unexpected = matches!(error, Rail0Error::UnexpectedResponse { .. });
+            assert!(unexpected, "{body}: {error}");
+        }
+        c.tokens.list(&Default::default()).await.unwrap();
+        next.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn signup_is_sent_without_the_session() {
+    let mut server = mockito::Server::new_async().await;
+    let params = SignupRequest {
+        name: "Shop".into(),
+        email: "a@b.c".into(),
+        address: "0xa".into(),
+    };
+    let route = server
+        .mock("POST", "/signup")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .match_header("x-a", "1")
+        .match_body(mockito::Matcher::Json(json!(params)))
+        .with_status(202)
+        .with_body(r#"{"status": "check_your_email"}"#)
+        .expect(2)
+        .create_async()
+        .await;
+    // The caller's own header, and the session's: neither may turn the sign-up into an invite.
+    let c = Rail0Client::new(ClientOptions {
+        headers: [("AUTHORIZATION", "Bearer own"), ("X-A", "1")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into(),
+        ..common::options(&server.url())
+    });
+    for token in [None, Some("operator")] {
+        if token.is_some() {
+            c.set_auth_token(token);
+        }
+        let result = c.auth.signup(&params).await.unwrap();
+        assert_eq!(result.status, "check_your_email");
+    }
+    route.assert_async().await;
+}
+
+#[tokio::test]
+async fn claim_with_key_installs_the_session() {
+    assert_eq!(
+        CLAIM_STATEMENT,
+        "Claim this RAIL0 merchant account with this wallet"
+    );
+    let mut server = mockito::Server::new_async().await;
+    nonces(&mut server).await;
+    let claim = server
+        .mock("POST", "/claim")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .match_request(|request| {
+            let body: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+            proves(request, &[CLAIM_STATEMENT, "Chain ID: 1"])
+                && body["token"] == "link"
+                && body["terms_version"] == "2026-01"
+                && body.as_object().unwrap().len() == 4
+        })
+        .with_status(201)
+        .with_body(r#"{"token": "jwt", "account_id": "a"}"#)
+        .create_async()
+        .await;
+    let next = server
+        .mock("GET", "/tokens")
+        .match_header("authorization", "Bearer jwt")
+        .with_body("[]")
+        .create_async()
+        .await;
+    let c = client(&server.url());
+    c.set_auth_token(Some("old"));
+    let session = c
+        .auth
+        .claim_with_key(&key(), "api.rail0.xyz", 1, "link", "2026-01")
+        .await
+        .unwrap();
+    assert_eq!(session.account_id.as_deref(), Some("a"));
+    c.tokens.list(&Default::default()).await.unwrap();
+    claim.assert_async().await;
+    next.assert_async().await;
+}
