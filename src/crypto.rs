@@ -29,18 +29,7 @@ impl PrivateKey {
     /// The EIP-55 checksummed address the key signs as.
     pub fn address(&self) -> String {
         let public = self.0.verifying_key().to_encoded_point(false); // 0x04 ‖ X ‖ Y
-        let lower = hex::encode(&keccak256(&public.as_bytes()[1..])[12..]);
-        let checksum = hex::encode(keccak256(lower.as_bytes()));
-        let mixed = lower.chars().zip(checksum.chars()).map(|(c, h)| {
-            if h >= '8' {
-                c.to_ascii_uppercase()
-            } else {
-                c
-            }
-        });
-        std::iter::once("0x".to_owned())
-            .chain(mixed.map(String::from))
-            .collect()
+        checksum_address(&hex::encode(&keccak256(&public.as_bytes()[1..])[12..]))
     }
 
     /// Signs a 32-byte digest: deterministic (RFC 6979), low s.
@@ -64,11 +53,13 @@ impl PrivateKey {
 impl FromStr for PrivateKey {
     type Err = Rail0Error;
 
-    /// 64 hex digits, with or without `0x`.
+    /// Exactly 64 hex digits, with or without `0x`. Nothing is trimmed or padded: a key that needs
+    /// it is a mistyped one, and would sign as another address.
     fn from_str(text: &str) -> Result<Self> {
         // The message never quotes the text: it may be a mistyped key.
-        match <[u8; 32]>::try_from(hex_to_bytes(text).unwrap_or_default()) {
-            Ok(bytes) => Self::from_bytes(&bytes),
+        let mut bytes = [0; 32];
+        match hex::decode_to_slice(text.strip_prefix("0x").unwrap_or(text), &mut bytes) {
+            Ok(()) => Self::from_bytes(&bytes),
             Err(_) => invalid("a private key is 32 bytes of hex"),
         }
     }
@@ -105,6 +96,22 @@ impl Signature {
 pub fn personal_sign(key: &PrivateKey, message: &str) -> Result<String> {
     let prefixed = format!("\x19Ethereum Signed Message:\n{}{message}", message.len());
     Ok(key.sign_digest(&keccak256(prefixed.as_bytes()))?.to_hex())
+}
+
+/// The EIP-55 form of an address given as 40 lowercase hex digits.
+pub(crate) fn checksum_address(lower: &str) -> String {
+    let checksum = hex::encode(keccak256(lower.as_bytes()));
+    let mixed =
+        lower.chars().zip(checksum.chars()).map(
+            |(c, h)| {
+                if h >= '8' {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            },
+        );
+    "0x".chars().chain(mixed).collect()
 }
 
 /// Whether the text is 0x and 40 hex digits, any case: the checksum is not enforced.
@@ -173,6 +180,21 @@ impl Uint {
         let bytes = hex::decode(format!("{significant:0>64}")).ok()?;
         Some(Self(bytes.try_into().ok()?))
     }
+
+    /// The exact product, which can take twice the bytes: it never wraps.
+    pub fn product(self, other: Self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        for (i, a) in self.0.iter().enumerate().rev() {
+            let mut carry = 0u32;
+            for (j, b) in other.0.iter().enumerate().rev() {
+                carry += u32::from(out[i + j + 1]) + u32::from(*a) * u32::from(*b);
+                out[i + j + 1] = carry as u8;
+                carry >>= 8;
+            }
+            out[i] = carry as u8;
+        }
+        out
+    }
 }
 
 impl From<u128> for Uint {
@@ -185,22 +207,27 @@ impl From<u128> for Uint {
 
 impl fmt::Display for Uint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut rest = self.0;
-        let mut digits = Vec::new();
-        while rest.iter().any(|b| *b != 0) {
-            let mut remainder = 0u32;
-            for byte in &mut rest {
-                let current = remainder * 256 + u32::from(*byte);
-                *byte = (current / 10) as u8;
-                remainder = current % 10;
-            }
-            digits.push(char::from(b'0' + remainder as u8));
-        }
-        if digits.is_empty() {
-            digits.push('0');
-        }
-        f.write_str(&digits.iter().rev().collect::<String>())
+        f.write_str(&decimal(&self.0))
     }
+}
+
+/// A big-endian integer of any size, in decimal.
+pub(crate) fn decimal(bytes: &[u8]) -> String {
+    let mut rest = bytes.to_vec();
+    let mut digits = Vec::new();
+    while rest.iter().any(|b| *b != 0) {
+        let mut remainder = 0u32;
+        for byte in &mut rest {
+            let current = remainder * 256 + u32::from(*byte);
+            *byte = (current / 10) as u8;
+            remainder = current % 10;
+        }
+        digits.push(char::from(b'0' + remainder as u8));
+    }
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    digits.iter().rev().collect()
 }
 
 #[cfg(test)]
@@ -222,5 +249,21 @@ mod tests {
         assert_eq!(Uint::from_hex_digits("0ff"), Some(Uint::from(255)));
         assert_eq!(Uint::from_hex_digits(&"f".repeat(65)), None);
         assert!(Uint::from(256) > Uint::from(255));
+    }
+
+    #[test]
+    fn products_are_exact() {
+        let product = |a: &str, b: &str| {
+            let read = |text| Uint::from_decimal(text).unwrap();
+            decimal(&read(a).product(read(b)))
+        };
+        assert_eq!(product("0", "7"), "0");
+        assert_eq!(product("21000", "1000000007"), "21000000147000");
+        let max = Uint([0xff; 32]).to_string();
+        // (2^256 - 1)^2
+        assert_eq!(
+            product(&max, &max),
+            "13407807929942597099574024998205846127479365820592393377723561443721764030073315392623399665776056285720014482370779510884422601683867654778417822746804225"
+        );
     }
 }

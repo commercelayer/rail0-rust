@@ -2,8 +2,8 @@ use crate::error::{invalid, Result};
 
 /// Converts a human decimal into a token's base units: `"1.50"` is `"1500000"` with 6 decimals.
 ///
-/// Exact. Refuses a malformed amount, and more fractional digits than the token has: truncating
-/// them would send a different amount than the caller wrote.
+/// Exact. Refuses a malformed amount, and more fractional digits than the token has, trailing zeros
+/// aside: truncating them would send a different amount than the caller wrote.
 pub fn to_base_units(human: &str, decimals: u32) -> Result<String> {
     let text = human.trim();
     let (whole, frac) = match text.split_once('.') {
@@ -14,6 +14,7 @@ pub fn to_base_units(human: &str, decimals: u32) -> Result<String> {
     if !is_digits(whole) {
         return invalid(format!("amount {human:?} is not a decimal number"));
     }
+    let frac = frac.trim_end_matches('0');
     let decimals = decimals as usize;
     if frac.len() > decimals {
         return invalid(format!(
