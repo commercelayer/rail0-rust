@@ -159,9 +159,8 @@ impl Types<'_> {
                 }
                 // Decimals that went missing must not read as 0: the amounts would be wrong.
                 let key = |k: &(&str, &str)| (k.0.is_empty() || k.0 == name) && k.1 == property;
-                let required = required.contains(property)
-                    || property == "decimals"
-                    || KEYS.iter().any(key);
+                let required =
+                    required.contains(property) || property == "decimals" || KEYS.iter().any(key);
                 properties.push(property.clone());
                 fields += &self.field(name, property, spec, required);
             }
