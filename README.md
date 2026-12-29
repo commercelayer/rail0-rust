@@ -52,13 +52,13 @@ async fn pay(buyer_key: PrivateKey, merchant_key: PrivateKey) -> Result<()> {
     let payment = merchant.payments.get(id).await?;
     let prepared = merchant.payments.authorize_prepare(id, None).await?;
     let operation = TransactionOperation::Authorize;
-    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None)?;
+    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None, None)?;
     merchant.payments.authorize(id, &raw).await?;
 
     // 3. Once it is confirmed, the merchant captures, all or in part.
     let prepared = merchant.payments.capture_prepare(id, "50.00", None).await?;
     let operation = TransactionOperation::Capture;
-    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, Some("50.00"))?;
+    let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, Some("50.00"), None)?;
     merchant.payments.capture(id, &raw).await?;
     Ok(())
 }
@@ -70,7 +70,7 @@ Runnable programs are in [`examples/`](examples): authorize and capture, charge,
 
 ## Payment lifecycle
 
-Every on-chain operation is a **prepare** (returns an `unsigned_transaction`) and a **submit** (answers at once: poll `payments.get` until `in_flight` is false).
+Every on-chain operation is a **prepare** (returns an `unsigned_transaction`) and a **submit** (answers at once: wait with `payments.wait_until_settled`).
 
 | Operation | Who | What it does |
 | --- | --- | --- |
@@ -86,6 +86,19 @@ A **refund** has two prepares: the first returns a `signing_payload`, the second
 
 A wallet that broadcasts by itself (MetaMask) reports the hash instead of submitting: `submit_by_hash`.
 
+```rust,no_run
+use rail0::*;
+
+async fn settled(merchant: &Rail0Client, id: &str) -> Result<()> {
+    // 300 s, one read every 3 s. Set `timeout` and `interval` to change it.
+    let payment = merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    println!("{} {:?}", payment.status, payment.last_error_code); // settled does not mean successful
+    Ok(())
+}
+```
+
+It reads the payment until `in_flight` is false. Network errors, 429 and 5xx are tolerated until the timeout. Then it returns `Rail0Error::WaitTimeout`, with the `last` payment read: the operation may still complete. `payouts.wait_until_settled` does the same until a payout is `Confirmed` or `Failed`. To stop earlier, drop the future.
+
 An id is the payment's uuid or its `rail0_id`. The last argument of a create and of a prepare is an idempotency key: pass one when you may repeat the call. Without it, a prepare repeated after the first transaction was sent opens a second one.
 
 ## Amounts
@@ -99,7 +112,7 @@ assert_eq!(to_base_units("1.50", 6).unwrap(), "1500000");
 assert_eq!(format_amount("1500000", 6), "1.5");
 ```
 
-`to_base_units` refuses more decimals than the token has. Payments carry their token's `decimals`.
+`to_base_units` refuses more decimals than the token has, trailing zeros aside. Payments carry their token's `decimals`.
 
 ## Signing
 
@@ -107,7 +120,7 @@ assert_eq!(format_amount("1500000", 6), "1.5");
 | --- | --- |
 | `sign_payment(key, payment, amount)` | The buyer's authorization, from `payments.create` |
 | `sign_refund(key, prepared, payment, amount)` | The merchant's authorization, from the first `refund_prepare` |
-| `sign_transaction(key, prepared, payment, operation, amount)` | The transaction of any prepare |
+| `sign_transaction(key, prepared, payment, operation, amount, max_fee_wei)` | The transaction of any prepare |
 | `sign_payout_transaction(key, payout, checks)` | The transfer of a payout |
 | `sign_signing_payload(key, payload, payment, amount)` | Any `signing_payload` |
 | `sign_transfer_with_authorization`, `sign_receive_with_authorization` | An EIP-3009 message of your own, unchecked |
@@ -116,6 +129,7 @@ assert_eq!(format_amount("1500000", 6), "1.5");
 
 - `amount` is required for a capture and a refund. Pass it to `sign_payment` too.
 - The recipient is compared with the payment's `rail0_contract`, which comes from the same gateway: pin the contract address yourself if you need more.
+- `max_fee_wei` caps the network fee: the last argument of `sign_transaction`, and a field of `PayoutChecks`. It is compared with gas limit × maximum fee per gas, in the base unit of the chain's native token. On Arc that is USDC with 18 decimals: `Some(50_000_000_000_000_000)` is 0.05 USDC. With `None` the fee is not checked.
 - For a key that is not local (a KMS, a browser wallet), run the checks alone: `verify_signing_payload`, `verify_unsigned_transaction`, `verify_payout_transaction`.
 
 ## Client
@@ -132,17 +146,40 @@ assert_eq!(format_amount("1500000", 6), "1.5");
 | `logger` | none | Called once per attempt |
 | `client` | | Your own `reqwest::Client` |
 
-**A write is never repeated after a network error.** It may have been carried out although no answer came back: read the payment or the payout before sending it again. A success whose body is lost is an error too.
+**A write is never repeated after a network error.** It may have been carried out although no answer came back: read the payment or the payout before sending it again. A success whose body is lost, or is not what the call expects, is an error too.
 
 `retry_on_429` covers writes too, because the gateway refuses those requests before running them. It is off by default since the wait holds the caller.
 
-`debug_logger()` prints one line per attempt. A logger of your own receives the **bodies** as well, tokens and signed transactions included: leave them out of any log you keep.
+`debug_logger()` prints one line per attempt. A logger of your own receives the **real** bodies as well, tokens and signed transactions included: leave them out of any log you keep. The `Debug` form of a `LogEntry`, of a `Session` and of the other types that hold a secret masks it.
 
 ### Sessions
 
 `auth.login(key, domain, chain_id)` signs in and installs the token on the client. The chain is 1, or one the gateway has active. With a wallet elsewhere, build the text with `build_siwe_message` and pass its signature to `auth.verify`, which installs the token too. Use a client per signed-in wallet: its clones share the session.
 
 `auth.logout()` ends the client's session, `auth.revoke(token)` any token you hold, `auth.revoke_all(key, domain, chain_id)` every session of a wallet.
+
+### Sign-up
+
+```rust,no_run
+use rail0::*;
+
+async fn ask(client: &Rail0Client, wallet: &str) -> Result<()> {
+    let request = SignupRequest {
+        name: "Shop".into(),
+        email: "shop@example.com".into(),
+        address: wallet.into(),
+    };
+    client.auth.signup(&request).await?; // the gateway emails a link, whatever the address
+    Ok(())
+}
+
+/// `token` is what follows the "#" of the link.
+async fn claim(client: &Rail0Client, key: &PrivateKey, token: &str) -> Result<Session> {
+    client.auth.claim_with_key(key, "api.rail0.xyz", 1, token, "2026-01").await
+}
+```
+
+The claim is signed by the wallet the sign-up named. It creates the account and signs the client in, as `login` does. The last argument is the version of the terms the merchant accepted. With a wallet elsewhere, sign a message with `CLAIM_STATEMENT` and pass it to `auth.claim`. Both calls are sent without the client's session. `signup` is a 404 where the gateway has sign-ups off.
 
 ### Errors
 
@@ -157,6 +194,7 @@ async fn capture(client: &Rail0Client, id: &str) {
             println!("{:?}", err.detail); // a sentence for the user
             println!("{:?}", err.hint()); // what to do next, when the SDK knows it
             println!("{:?}", err.retry_after); // on a 429
+            println!("{:?}", err.body); // the whole answer: payout_in_progress adds the payout_id
         }
         Err(err) => println!("{err}"), // network, refused to sign, invalid input
     }
@@ -165,31 +203,33 @@ async fn capture(client: &Rail0Client, id: &str) {
 
 `err.code()` works on any `Rail0Error`, and is `None` when the gateway did not answer.
 
+An error that is not the gateway's own, such as a proxy's page, has the code `unknown_error`.
+
+`Rail0Error::UnexpectedResponse` is a success the SDK cannot use: not JSON, not a list where one belongs, or an object without its `id` or `token`. It has `status`, `method` and `path`. After a write, the operation may have been carried out: read the resource back before repeating it.
+
 Enums keep a value added by a later gateway in `Unrecognized`, instead of failing the whole answer.
 
 ### Lists
 
-A list returns a `Page`: `data`, and `meta` with `page`, `per_page`, `total` and `total_pages`. Payments and payouts can also be read by cursor, which stays fast on a large collection:
+A list returns a `Page`: `data`, and `meta` with `page`, `per_page`, `total` and `total_pages`. To read a whole collection, use `list_all` on payments and payouts. It reads by cursor, a page at a time, and takes the filters of `list` except `page`:
 
 ```rust,no_run
 use rail0::*;
 
 async fn open_payments(client: &Rail0Client) -> Result<()> {
-    let mut filters = PaymentFilters {
+    let filters = PaymentFilters {
         status: vec![PaymentStatus::Authorized, PaymentStatus::PartiallyCaptured],
-        after: Some(String::new()),
         ..Default::default()
     };
-    while filters.after.is_some() {
-        let page = client.payments.list(&filters).await?;
-        for payment in page.data {
-            println!("{} {}", payment.rail0_id, payment.status);
-        }
-        filters.after = page.meta.next_cursor;
+    let mut payments = client.payments.list_all(&filters)?;
+    while let Some(payment) = payments.next().await? {
+        println!("{} {}", payment.rail0_id, payment.status);
     }
     Ok(())
 }
 ```
+
+`events.list_all` with `after` set to the last id you handled returns the events after it, and ends when none is waiting. To page payments or payouts by hand, start with `after: Some("".into())` and pass `meta.next_cursor` until it is `None`: without `after` there is no cursor.
 
 `chains`, `tokens`, `payment_methods` and `analytics` return their answer as it is.
 
@@ -197,16 +237,16 @@ async fn open_payments(client: &Rail0Client) -> Result<()> {
 
 | | |
 | --- | --- |
-| `client.auth` | `login`, `verify`, `get_nonce`, `prove_address`, `logout`, `revoke`, `revoke_all` |
-| `client.payments` | `create`, `list`, `get`, `update`, `sign`, `transactions`, `get_transaction`, `redrive`, `disputes`, the prepare and submit of each operation, and the generic `prepare`, `submit`, `submit_by_hash` |
+| `client.auth` | `login`, `verify`, `get_nonce`, `prove_address`, `logout`, `revoke`, `revoke_all`, `signup`, `claim`, `claim_with_key` |
+| `client.payments` | `create`, `list`, `list_all`, `get`, `wait_until_settled`, `update`, `sign`, `transactions`, `get_transaction`, `redrive`, `disputes`, the prepare and submit of each operation, and the generic `prepare`, `submit`, `submit_by_hash` |
 | `client.disputes` | `list` |
 | `client.payment_methods` | `by_account`, `by_address`: what a merchant accepts. No session needed |
 | `client.accounts` | `get`, `update` |
 | `client.wallets` | `list`, `get`, `create`, `update`, `delete`, `balances`, `add_token`, `remove_token`, `enable_token`, `disable_token` |
 | `client.webhooks` | `list`, `create`, `get`, `update`, `delete`, `enable`, `disable`, `rotate_secret`, `reset_circuit`, `test`, `event_callbacks`, `redeliver` |
-| `client.events` | `list`: the same events, to poll |
+| `client.events` | `list`, `list_all`: the same events, to poll |
 | `client.payout_destinations` | `list`, `create`, `get`, `update`, `delete`, `reserves`, `confirm`, `events` |
-| `client.payouts` | `list`, `get`, `events`, `prepare`, `submit`, `resend`, `cancel`, `submit_by_hash`, `sign_and_submit`, `prepare_and_submit` |
+| `client.payouts` | `list`, `list_all`, `get`, `wait_until_settled`, `events`, `prepare`, `submit`, `resend`, `cancel`, `submit_by_hash`, `sign_and_submit`, `prepare_and_submit` |
 | `client.analytics` | `summary`, `timeseries`, `breakdown` |
 | `client.chains`, `client.tokens` | `list` |
 | `client.health` | `get` |
