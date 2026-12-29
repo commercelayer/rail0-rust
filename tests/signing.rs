@@ -248,6 +248,12 @@ fn refused_operations_and_amounts() {
             json!(format!("0x{}", "ee".repeat(32))),
             "acts on payment",
         ),
+        ("rail0_id", json!("0xabc"), "without the payment's rail0_id"),
+        (
+            "rail0_id",
+            json!(format!("0x{}", "zz".repeat(32))),
+            "without the payment's rail0_id",
+        ),
     ] {
         refused(
             check("refund", "refund", Some("0.5"), &payment_with(field, value)),
