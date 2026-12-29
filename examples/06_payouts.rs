@@ -3,8 +3,6 @@
 //! A payout is a token transfer from the merchant's wallet to a deposit address at a venue. The
 //! gateway builds it, the SDK checks it is exactly the one asked for, the merchant's key signs it.
 
-use std::time::Duration;
-
 use rail0::*;
 
 // Public Hardhat test key. Never put a real key in the code.
@@ -14,19 +12,6 @@ const USDC: &str = "0x3600000000000000000000000000000000000000";
 const USDC_DECIMALS: u32 = 6; // from your own records, never from the gateway
 const MINIMUM: &str = "11000000"; // the venue's deposit minimum, in base units
 const DEPOSIT_ADDRESS: &str = "0x1111111111111111111111111111111111111111"; // issued by the venue
-
-async fn settle(client: &Rail0Client, id: &str) -> Result<Payout> {
-    loop {
-        let payout = client.payouts.get(id).await?;
-        if matches!(
-            payout.status,
-            PayoutStatus::Confirmed | PayoutStatus::Failed
-        ) {
-            return Ok(payout);
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
-}
 
 fn ask(question: &str) -> String {
     println!("{question}");
@@ -81,7 +66,9 @@ async fn main() -> Result<()> {
     };
     let payouts = &merchant.payouts;
     let proof = payouts.prepare_and_submit(&request, &key, &checks).await?;
-    if settle(&merchant, &proof.id).await?.status != PayoutStatus::Confirmed {
+    let wait = WaitOptions::default();
+    let proof = payouts.wait_until_settled(&proof.id, &wait).await?;
+    if proof.status != PayoutStatus::Confirmed {
         panic!("the proof failed");
     }
     ask("Press Enter once the VENUE shows the proof as credited.");
@@ -112,7 +99,8 @@ async fn main() -> Result<()> {
         Err(Rail0Error::PayoutSubmit { payout_id, .. }) => payout_id,
         Err(err) => return Err(err),
     };
-    let settled = settle(&merchant, &id).await?;
+    // One that never reached the gateway stays pending: the wait then ends with WaitTimeout.
+    let settled = payouts.wait_until_settled(&id, &wait).await?;
     println!(
         "{} {:?} {:?}",
         settled.status, settled.transaction_hash, settled.error_code

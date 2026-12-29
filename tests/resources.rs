@@ -10,9 +10,8 @@ use serde_json::{json, Value};
 
 type Seen = Arc<Mutex<Vec<(String, String, Value, Option<String>)>>>;
 
-/// A server that records every request. Its answer is of no use to most calls, which then fail:
-/// what matters here is what was sent.
-async fn recorder() -> (mockito::ServerGuard, Seen) {
+/// A server that records every request and answers `body` to all.
+async fn recorder(body: &str) -> (mockito::ServerGuard, Seen) {
     let mut server = mockito::Server::new_async().await;
     let seen = Seen::default();
     let log = seen.clone();
@@ -34,7 +33,7 @@ async fn recorder() -> (mockito::ServerGuard, Seen) {
                 ));
                 true
             })
-            .with_body("null")
+            .with_body(body)
             .create_async()
             .await;
     }
@@ -42,22 +41,28 @@ async fn recorder() -> (mockito::ServerGuard, Seen) {
 }
 
 macro_rules! routes {
-    ($c:ident, $seen:ident; $($call:expr => $method:literal $route:literal $(, $body:tt)?;)+) => {
+    ($c:ident, $seen:ident, $outcomes:ident; $($call:expr => $method:literal $route:literal $(, $body:tt)?;)+) => {
         $(
             $seen.lock().unwrap().clear();
-            let _ = $call.await;
-            let sent = $seen.lock().unwrap().last().cloned().expect(stringify!($call));
+            let result = $call.await.map(|_| ());
+            let requests = $seen.lock().unwrap().clone();
+            assert_eq!(requests.len(), 1, "{}", stringify!($call));
+            let sent = requests[0].clone();
             #[allow(unused_mut, unused_assignments)]
             let mut body = Value::Null;
             $(body = json!($body);)?
             assert_eq!((sent.0.as_str(), sent.1.as_str(), sent.2), ($method, $route, body));
+            $outcomes.push(($method, $route, result));
         )+
     };
 }
 
-#[tokio::test]
-async fn every_route() {
-    let (server, seen) = recorder().await;
+type Outcome = (&'static str, &'static str, Result<()>);
+
+/// Calls every method once against a server that answers `answer`.
+async fn call_all(answer: &str) -> Vec<Outcome> {
+    let (server, seen) = recorder(answer).await;
+    let mut outcomes = Vec::new();
     let c = client(&server.url());
     let paging = Paging {
         page: Some(2),
@@ -98,7 +103,7 @@ async fn every_route() {
         topics: topics.clone(),
     };
 
-    routes! { c, seen;
+    routes! { c, seen, outcomes;
         c.health.get() => "GET" "/health";
         c.auth.get_nonce() => "POST" "/auth/nonces", {};
         c.auth.logout() => "POST" "/auth/logout", {};
@@ -191,11 +196,159 @@ async fn every_route() {
         c.analytics.timeseries(AnalyticsInterval::Week, &Default::default()) => "GET" "/analytics/timeseries?interval=week";
         c.analytics.breakdown(AnalyticsDimension::Token, &Default::default()) => "GET" "/analytics/breakdown?by=token";
     }
+    outcomes
+}
+
+/// The routes that answer an array.
+fn is_list(method: &str, route: &str) -> bool {
+    let last = route.split('?').next().unwrap().rsplit('/').next().unwrap();
+    let lists = [
+        "blockchains",
+        "tokens",
+        "disputes",
+        "events",
+        "payment_methods",
+        "wallets",
+        "webhooks",
+        "event_callbacks",
+        "payments",
+        "transactions",
+        "payout_destinations",
+        "payouts",
+        "timeseries",
+        "breakdown",
+    ];
+    method == "GET" && lists.contains(&last)
+}
+
+/// Only the success of these counts.
+const NO_ANSWER: [&str; 5] = [
+    "/auth/revoke",
+    "/accounts/a/wallets/w",
+    "/accounts/a/wallets/w/tokens/t",
+    "/webhooks/w",
+    "/webhooks/w/event_callbacks/e/redeliver",
+];
+
+fn is_ignored(method: &str, route: &str) -> bool {
+    NO_ANSWER.contains(&route) && (method == "DELETE" || method == "POST")
+}
+
+fn assert_unexpected((method, route, result): &Outcome, answer: &str) {
+    let Err(
+        error @ Rail0Error::UnexpectedResponse {
+            status,
+            method: named,
+            path,
+            ..
+        },
+    ) = result
+    else {
+        panic!("{method} {route} answered {answer}: {result:?}");
+    };
+    assert_eq!(*status, 200);
+    assert_eq!(
+        (named.as_str(), path.as_str()),
+        (*method, route.split('?').next().unwrap())
+    );
+    let warned = error.to_string().contains("may have been carried out");
+    assert_eq!(warned, *method != "GET", "{error}");
+}
+
+#[tokio::test]
+async fn every_route_refuses_an_answer_of_another_shape() {
+    for answer in ["<h1>Maintenance</h1>", r#"{"id"#] {
+        for outcome in call_all(answer).await {
+            assert_unexpected(&outcome, answer);
+        }
+    }
+    for answer in ["null", "\"x\"", "3"] {
+        for outcome in call_all(answer).await {
+            if !is_ignored(outcome.0, outcome.1) {
+                assert_unexpected(&outcome, answer);
+            }
+        }
+    }
+    // An empty array too: serde would fill a struct of defaults from it.
+    for outcome in call_all("[]").await {
+        if !is_ignored(outcome.0, outcome.1) && !is_list(outcome.0, outcome.1) {
+            assert_unexpected(&outcome, "[]");
+        }
+    }
+    let (array, object) = (r#"[{"id": "x"}]"#, r#"{"id": "x", "in_flight": false}"#);
+    for outcome in call_all(array).await {
+        if !is_ignored(outcome.0, outcome.1) && !is_list(outcome.0, outcome.1) {
+            assert_unexpected(&outcome, array);
+        }
+    }
+    for outcome in call_all(object).await {
+        if is_list(outcome.0, outcome.1) {
+            assert_unexpected(&outcome, object);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_object_without_its_id_is_refused() {
+    for answer in [
+        "{}",
+        r#"{"error": "Maintenance"}"#,
+        r#"{"id": null, "nonce": null}"#,
+        r#"{"id": "", "nonce": "", "in_flight": false}"#,
+    ] {
+        let mut refused = 0;
+        for outcome in call_all(answer).await {
+            let (method, route, _) = &outcome;
+            let keyed = [
+                "/auth/nonces",
+                "/accounts/",
+                "/webhooks",
+                "/payments",
+                "/payout_destinations",
+                "/payouts",
+            ];
+            // The objects without an id to insist on.
+            let keyless = [
+                "/balances",
+                "/tokens",
+                "/tokens/t/enable",
+                "/tokens/t/disable",
+                "/test",
+                "/refund/prepare",
+                "/reserves",
+            ];
+            if keyed.iter().any(|start| route.starts_with(start))
+                && !keyless.iter().any(|end| route.ends_with(end))
+                && !route.contains("/balances?")
+                && !is_ignored(method, route)
+            {
+                assert_unexpected(&outcome, answer);
+                refused += 1;
+            }
+        }
+        assert!(refused > 50, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn phase_1_of_a_refund_has_no_id() {
+    let (server, _) = recorder(r#"{"signing_payload": {"a": 1}}"#).await;
+    let p = client(&server.url()).payments;
+    let mut params = PrepareRequest {
+        amount: Some("1".into()),
+        ..Default::default()
+    };
+    let phase1 = p.refund_prepare("p", &params, None).await.unwrap();
+    assert_eq!(phase1.signing_payload, Some(json!({"a": 1})));
+    assert!(phase1.id.is_empty());
+    params.signature = Some("0x".into());
+    let error = p.refund_prepare("p", &params, None).await.unwrap_err();
+    assert!(matches!(error, Rail0Error::UnexpectedResponse { .. }));
 }
 
 #[tokio::test]
 async fn idempotency_keys() {
-    let (server, seen) = recorder().await;
+    let (server, seen) = recorder("null").await;
     let p = client(&server.url()).payments;
     let key = Some("k");
     let _ = p.create(&Default::default(), key).await;
@@ -216,7 +369,7 @@ async fn idempotency_keys() {
 
 #[tokio::test]
 async fn an_empty_id_never_becomes_the_list_route() {
-    let (server, seen) = recorder().await;
+    let (server, seen) = recorder("null").await;
     let p = client(&server.url()).payments;
     let empty = p.get("").await.unwrap_err();
     let dots = p.submit("p", "..", "0x").await.unwrap_err();

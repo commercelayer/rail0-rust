@@ -3,22 +3,24 @@ use std::sync::Arc;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::error::Result;
+use crate::error::{LastRead, Result};
 use crate::http::HttpClient;
+use crate::paging::Pager;
 use crate::path::path;
 use crate::requests::{
     CreatePaymentRequest, DisputeFilters, Page, PaymentFilters, PrepareRequest, TransactionFilters,
     UpdatePaymentRequest,
 };
 use crate::types::{Dispute, Payment, PaymentDetail, Transaction, TransactionOperation};
+use crate::waiting::{wait_until, WaitOptions};
 use crate::TransactionOperation as Op;
 
 /// The payment lifecycle.
 ///
 /// Every on-chain operation takes two calls: a prepare returns the `unsigned_transaction`, you sign
 /// it ([`sign_transaction`](crate::sign_transaction)) and submit it. The submit answers at once
-/// (202): poll `get` until `in_flight` is false. The payee runs them, except a release (payer or
-/// payee) and a dispute (payer).
+/// (202): see `wait_until_settled`. The payee runs them, except a release (payer or payee) and a
+/// dispute (payer).
 ///
 /// `idempotency_key` on a prepare makes a repeat safe: without it, a prepare repeated after the
 /// first transaction was sent opens a SECOND one. `id` is the payment's uuid or its `rail0_id`.
@@ -51,6 +53,36 @@ impl PaymentsClient {
     /// The session wallet's payments, as payer or payee.
     pub async fn list(&self, filters: &PaymentFilters) -> Result<Page<Payment>> {
         self.0.list("/payments", filters).await
+    }
+
+    /// Every payment that matches, newest first, read by cursor a page at a time.
+    ///
+    /// The filters are the ones of `list`, without a `page`. `after` starts from a cursor.
+    pub fn list_all(&self, filters: &PaymentFilters) -> Result<Pager<Payment>> {
+        Pager::new(self.0.clone(), "/payments", filters, Some(""))
+    }
+
+    /// Reads the payment until none of its transactions is on its way, and returns it.
+    ///
+    /// Settled does not mean successful: read `status` and `last_error_code`. The first read is
+    /// made at once. Network errors, 429 and 5xx are tolerated until the timeout. Then it fails
+    /// with [`Rail0Error::WaitTimeout`](crate::Rail0Error::WaitTimeout), which carries the last
+    /// payment read. To stop waiting earlier, drop the future.
+    pub async fn wait_until_settled(
+        &self,
+        id: &str,
+        options: &WaitOptions,
+    ) -> Result<PaymentDetail> {
+        let route = path("/payments/{}", &[id])?;
+        wait_until(
+            "payment",
+            id,
+            options,
+            |limit| self.0.get_within(&route, limit),
+            |payment: &PaymentDetail| !payment.in_flight,
+            LastRead::Payment,
+        )
+        .await
     }
 
     /// The payment with its transactions.
@@ -154,6 +186,12 @@ impl PaymentsClient {
         idempotency_key: Option<&str>,
     ) -> Result<Transaction> {
         let route = path("/payments/{}/", &[id])? + &segment(&operation)? + "/prepare";
+        // Phase 1 of a refund creates no transaction: its answer is the signing payload, without
+        // an id. (A repeat with an idempotency key may answer with the transaction instead.)
+        let signed = |body: &Value| !matches!(body["signature"].as_str(), None | Some(""));
+        if operation == Op::Refund && !body.as_ref().is_some_and(signed) {
+            return self.0.prepare_refund(&route, body, idempotency_key).await;
+        }
         self.0
             .call(Method::POST, &route, body, idempotency_key)
             .await
