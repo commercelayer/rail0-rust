@@ -7,6 +7,7 @@ use serde_json::json;
 use crate::crypto::{personal_sign, PrivateKey};
 use crate::error::Result;
 use crate::http::HttpClient;
+use crate::string_enum::redacted_debug;
 use crate::types::{Nonce, Session};
 
 // One statement per purpose, and the gateway binds each to its own endpoint: a login proof, which
@@ -14,13 +15,47 @@ use crate::types::{Nonce, Session};
 pub const LOGIN_STATEMENT: &str = "Sign in to RAIL0";
 pub const WALLET_LINK_STATEMENT: &str = "Add this wallet to your RAIL0 account";
 pub const REVOKE_ALL_STATEMENT: &str = "Sign out of RAIL0 everywhere";
+pub const CLAIM_STATEMENT: &str = "Claim this RAIL0 merchant account with this wallet";
 
 /// A signed EIP-4361 message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SiweProof {
     pub message: String,
     pub signature: String,
 }
+
+redacted_debug! { SiweProof {} secret { message, signature } }
+
+/// Body of `auth.signup`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SignupRequest {
+    /// The account's name, at most 100 characters. Unique among accounts.
+    pub name: String,
+    /// Where the link is sent.
+    pub email: String,
+    /// The merchant's wallet: the claim must be signed by it.
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignupResult {
+    /// Always `check_your_email`, also when the email already has an account.
+    pub status: String,
+}
+
+/// Body of `auth.claim`.
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct ClaimRequest {
+    /// What follows `#` in the emailed link.
+    pub token: String,
+    /// The signed EIP-4361 message, with [`CLAIM_STATEMENT`].
+    pub message: String,
+    pub signature: String,
+    /// The version of the terms the merchant accepted.
+    pub terms_version: String,
+}
+
+redacted_debug! { ClaimRequest { terms_version } secret { token, message, signature } }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogoutResult {
@@ -151,6 +186,45 @@ impl AuthClient {
     ) -> Result<SiweProof> {
         self.proof(key, domain, chain_id, WALLET_LINK_STATEMENT)
             .await
+    }
+
+    /// Asks for a merchant account. The gateway emails a link to claim it.
+    ///
+    /// It is sent without this client's session: with an operator's one the same route is an
+    /// invite. 404 `unknown_route` where the gateway has sign-ups off.
+    pub async fn signup(&self, params: &SignupRequest) -> Result<SignupResult> {
+        self.0.post_anonymous("/signup", params).await
+    }
+
+    /// Creates the account with the emailed link and a proof by its wallet.
+    ///
+    /// The wallet is the one the sign-up named (422 `signer_mismatch`). This client then holds the
+    /// new session, as after `verify`. A repeat with the same link signs in again.
+    pub async fn claim(&self, params: &ClaimRequest) -> Result<Session> {
+        let session: Session = self.0.post_anonymous("/claim", params).await?;
+        self.0.set_auth_token(Some(&session.token));
+        Ok(session)
+    }
+
+    /// Nonce, message, signature and `claim` in one call, as `login` does for `verify`.
+    ///
+    /// `key` is the one of the wallet the sign-up named, `token` what follows `#` in the link.
+    pub async fn claim_with_key(
+        &self,
+        key: &PrivateKey,
+        domain: &str,
+        chain_id: u64,
+        token: &str,
+        terms_version: &str,
+    ) -> Result<Session> {
+        let proof = self.proof(key, domain, chain_id, CLAIM_STATEMENT).await?;
+        self.claim(&ClaimRequest {
+            token: token.into(),
+            message: proof.message,
+            signature: proof.signature,
+            terms_version: terms_version.into(),
+        })
+        .await
     }
 
     /// Ends the session of the token this client carries.
