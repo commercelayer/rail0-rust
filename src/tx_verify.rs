@@ -335,11 +335,10 @@ fn scale(amount: &str, decimals: Option<u32>, unknown: &str) -> Result<Uint> {
     }
 }
 
-/// Skipped only when the record has no usable id to compare with.
 fn check_payment_id(data: &str, rail0_id: &str) -> Result<()> {
     let want = strip_hex(rail0_id);
-    if want.len() != WORD {
-        return Ok(());
+    if want.len() != WORD || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+        refuse!("cannot check which payment the call acts on without the payment's rail0_id");
     }
     let Some(got) = data.get(SELECTOR..SELECTOR + WORD) else {
         refuse!(
