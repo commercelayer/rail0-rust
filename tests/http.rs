@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{client, options};
 use rail0::*;
+use serde_json::{json, Value};
 
 const LIMITED: &str = r#"{"code": "rate_limited", "title": "Too many", "detail": "Slow down"}"#;
 
@@ -40,6 +41,142 @@ async fn an_answer_that_is_not_the_gateways() {
     assert_eq!(error.api().unwrap().hint(), None);
 }
 
+#[tokio::test]
+async fn an_error_without_a_code_is_still_an_api_error() {
+    for body in [
+        "null",
+        "[]",
+        "\"x\"",
+        "3",
+        "{}",
+        r#"{"code": 7}"#,
+        r#"{"error": "No"}"#,
+    ] {
+        let mut server = mockito::Server::new_async().await;
+        let route = server.mock("GET", "/health").with_status(403);
+        route.with_body(body).create_async().await;
+        let error = client(&server.url()).health.get().await.unwrap_err();
+        assert_eq!(error.to_string(), "unknown_error (HTTP 403)");
+        let kept = error.api().unwrap().body.as_ref().unwrap().to_string();
+        assert_eq!(kept.replace(' ', ""), body.replace(' ', ""));
+    }
+}
+
+#[tokio::test]
+async fn an_error_keeps_its_whole_body() {
+    let mut server = mockito::Server::new_async().await;
+    let body = json!({"code": "payout_in_progress", "detail": "d", "payout_id": "po1"});
+    let route = server.mock("POST", "/payouts/prepare").with_status(409);
+    route.with_body(body.to_string()).create_async().await;
+    let payouts = client(&server.url()).payouts;
+    let error = payouts.prepare(&Default::default()).await.unwrap_err();
+    let api = error.api().unwrap();
+    assert_eq!(api.body, Some(body));
+    assert!(api.hint().unwrap().contains("payout_id"));
+}
+
+#[tokio::test]
+async fn retry_after() {
+    for (header, seconds) in [
+        ("7", Some(7)),
+        ("0", Some(0)),
+        ("nan", None),
+        ("inf", None),
+        ("-1", None),
+        ("1e9", None),
+        ("x", None),
+    ] {
+        let mut server = mockito::Server::new_async().await;
+        let route = server.mock("GET", "/health").with_status(429);
+        let route = route.with_header("Retry-After", header).with_body(LIMITED);
+        route.create_async().await;
+        let error = client(&server.url()).health.get().await.unwrap_err();
+        let want = seconds.map(Duration::from_secs);
+        assert_eq!(error.api().unwrap().retry_after, want, "{header}");
+    }
+}
+
+#[tokio::test]
+async fn an_unexpected_answer_is_logged_and_not_retried() {
+    let (url, hits) = serve(|_, s| ok(s, "<h1>S3CRET</h1>"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let c = Rail0Client::new(ClientOptions {
+        retry_on_429: true,
+        logger: Some(Arc::new(move |e: LogEntry| log.lock().unwrap().push(e))),
+        ..fast(&url, 3)
+    });
+    let filters = PaymentFilters {
+        disputed: Some(true),
+        ..Default::default()
+    };
+    let read = c.payments.list(&filters).await.unwrap_err();
+    assert_eq!(
+        read.to_string(),
+        "unexpected response to GET /payments (HTTP 200): the body is not JSON"
+    );
+    let write = c.payments.capture("p", "0x").await.unwrap_err().to_string();
+    assert!(write.contains("may have been carried out"), "{write}");
+    assert!(!write.contains("S3CRET"), "{write}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!((seen[0].status, seen[0].will_retry), (Some(200), false));
+    assert!(seen[0].error.as_ref().unwrap().contains("not JSON"));
+}
+
+/// serde's own message would quote the value.
+#[tokio::test]
+async fn an_unexpected_answer_is_not_quoted() {
+    let mut server = mockito::Server::new_async().await;
+    let route = server.mock("GET", "/webhooks/w");
+    let body = json!({"id": "w", "active": "S3CRET"});
+    route.with_body(body.to_string()).create_async().await;
+    let error = client(&server.url()).webhooks.get("w").await.unwrap_err();
+    assert!(matches!(error, Rail0Error::UnexpectedResponse { .. }));
+    assert!(!error.to_string().contains("S3CRET"), "{error}");
+}
+
+#[test]
+fn debug_of_a_log_entry_masks_secrets() {
+    let names = [
+        "token",
+        "shared_secret",
+        "signature",
+        "signed_transaction",
+        "message",
+        "private_key",
+    ];
+    let secrets: Value = names
+        .iter()
+        .map(|name| ((*name).to_owned(), json!({"nested": "S3CRET"})))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let address = format!("0x{}", "aB".repeat(20));
+    let entry = LogEntry {
+        method: "POST".into(),
+        url: "u".into(),
+        duration: Duration::ZERO,
+        request_body: Some(json!({"deep": [secrets], "amount": "10.50"})),
+        status: Some(200),
+        response_body: Some(json!([{"token": address}, {"token": "0xab"}])),
+        error: None,
+        attempt: None,
+        will_retry: false,
+    };
+    let shown = format!("{entry:?}");
+    assert!(
+        !shown.contains("S3CRET") && !shown.contains("\"0xab\""),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("10.50") && shown.contains(&address),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("[redacted]").count(), 7, "{shown}");
+    assert!(entry.request_body.unwrap().to_string().contains("S3CRET"));
+}
+
 // ── Lists ────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -55,7 +192,7 @@ async fn pagination() {
             "Link",
             r#"</payments?page=1>; rel="prev", </payments?page=3>; rel="next""#,
         )
-        .with_body(r#"[{"id": "a"}]"#)
+        .with_body(r#"[{"id": "a", "in_flight": false, "decimals": 6, "later": {"a": 1}}]"#)
         .create_async()
         .await;
     let filters = PaymentFilters {

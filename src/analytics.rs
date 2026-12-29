@@ -156,7 +156,7 @@ impl AnalyticsClient {
             by: None,
         };
         self.0
-            .get(&with_query("/analytics/timeseries", &query)?)
+            .get_rows(&with_query("/analytics/timeseries", &query)?)
             .await
     }
 
@@ -172,7 +172,7 @@ impl AnalyticsClient {
             by: Some(by),
         };
         self.0
-            .get(&with_query("/analytics/breakdown", &query)?)
+            .get_rows(&with_query("/analytics/breakdown", &query)?)
             .await
     }
 }

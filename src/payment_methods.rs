@@ -18,12 +18,12 @@ impl PaymentMethodsClient {
     /// All the wallets of an account.
     pub async fn by_account(&self, account_id: &str) -> Result<Vec<PaymentMethodWallet>> {
         let route = with_query("/payment_methods", &json!({"account_id": account_id}))?;
-        self.0.get(&route).await
+        self.0.get_rows(&route).await
     }
 
     /// One wallet.
     pub async fn by_address(&self, address: &str) -> Result<Vec<PaymentMethodWallet>> {
         let route = with_query("/payment_methods", &json!({"address": address}))?;
-        self.0.get(&route).await
+        self.0.get_rows(&route).await
     }
 }

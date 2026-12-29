@@ -12,7 +12,7 @@ pub struct ChainsClient(pub(crate) Arc<HttpClient>);
 impl ChainsClient {
     /// The active blockchains.
     pub async fn list(&self, filters: &ChainFilters) -> Result<Vec<Blockchain>> {
-        self.0.get(&with_query("/blockchains", filters)?).await
+        self.0.get_rows(&with_query("/blockchains", filters)?).await
     }
 }
 
