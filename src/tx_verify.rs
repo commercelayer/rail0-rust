@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use crate::amounts::to_base_units;
-use crate::crypto::{is_address, keccak256, strip_hex, Uint};
+use crate::crypto::{decimal, is_address, keccak256, strip_hex, Uint};
 use crate::error::{Rail0Error, Result};
 use crate::types::{PaymentDetail, Payout, PayoutDestination, TransactionOperation};
 
@@ -186,6 +186,9 @@ fn uint(word: &str) -> Uint {
 /// - `unsigned`: the `unsigned_transaction` of a prepare.
 /// - `payment`: the payment's record, from `create` or `get`.
 /// - `amount`: the human decimal passed to the prepare. Required for a capture and a refund.
+/// - `max_fee_wei`: the most the network fee may reach (gas limit × maximum fee per gas), in the base
+///   unit of the chain's native token. On Arc that is USDC with 18 decimals: 0.05 USDC is
+///   50000000000000000. `None`: not checked.
 /// - `signer`: the signing key's address.
 ///
 /// [`sign_transaction`]: crate::sign_transaction
@@ -194,6 +197,7 @@ pub fn verify_unsigned_transaction(
     payment: &PaymentDetail,
     operation: impl Into<TransactionOperation>,
     amount: Option<&str>,
+    max_fee_wei: Option<u128>,
     signer: Option<&str>,
 ) -> Result<Value> {
     let Some(unsigned) = unsigned else {
@@ -236,7 +240,30 @@ pub fn verify_unsigned_transaction(
     let operation = canonical_operation(operation.into().as_str());
     check_call(&data, &operation, amount, payment.decimals)?;
     check_payment_id(&data, &payment.rail0_id)?;
+    check_fee(&tx, max_fee_wei)?;
     Ok(tx)
+}
+
+/// The worst case is within the caller's limit: a fee that cannot be computed is not.
+fn check_fee(tx: &Value, max_fee_wei: Option<u128>) -> Result<()> {
+    let Some(limit) = max_fee_wei.map(Uint::from) else {
+        return Ok(());
+    };
+    let field = |name: &str| match &tx[name] {
+        Value::Null => None, // which `quantity` reads as 0
+        value => quantity(value),
+    };
+    let (Some(gas), Some(price)) = (field("gas_limit"), field("max_fee_per_gas")) else {
+        refuse!("cannot check the network fee without a valid gas_limit and max_fee_per_gas");
+    };
+    let fee = gas.product(price);
+    if fee[..] > [[0; 32], limit.0].concat()[..] {
+        refuse!(
+            "the network fee could reach {} wei, above your limit of {limit}",
+            decimal(&fee)
+        );
+    }
+    Ok(())
 }
 
 /// The function is the operation's, and its amount the caller's own.
@@ -472,6 +499,8 @@ pub struct PayoutChecks<'a> {
     pub decimals: Option<u32>,
     /// The most that may move, in base units.
     pub max_amount: Option<&'a str>,
+    /// The most the network fee may reach: see [`verify_unsigned_transaction`].
+    pub max_fee_wei: Option<u128>,
 }
 
 /// Checks a prepared payout and returns its transaction parsed. [`sign_payout_transaction`] runs
@@ -549,6 +578,7 @@ pub fn verify_payout_transaction(
         refuse!("transaction is addressed to {to} but this payout's token is {token}");
     }
     check_transfer(&calldata(&tx)?, recipient, moved)?;
+    check_fee(&tx, checks.max_fee_wei)?;
     Ok(tx)
 }
 

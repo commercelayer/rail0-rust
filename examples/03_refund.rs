@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
     params.reason = Some(RefundReason::Returned.to_string());
     let phase2 = merchant.payments.refund_prepare(id, &params, None).await?;
     let operation = TransactionOperation::Refund;
-    let raw = sign_transaction(&key, &phase2, &payment, operation, Some(amount))?;
+    let raw = sign_transaction(&key, &phase2, &payment, operation, Some(amount), None)?;
     println!("{}", merchant.payments.refund(id, &raw).await?.status);
     Ok(())
 }

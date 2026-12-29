@@ -28,13 +28,13 @@ async fn main() -> Result<()> {
         let reason = Some("not_received");
         let prepared = payments.dispute_prepare(id, reason, None).await?;
         let operation = TransactionOperation::Dispute;
-        let raw = sign_transaction(&key, &prepared, &payment, operation, None)?;
+        let raw = sign_transaction(&key, &prepared, &payment, operation, None, None)?;
         payments.dispute(id, &raw).await?;
     } else {
         let reason = Some("item_received");
         let prepared = payments.close_dispute_prepare(id, reason, None).await?;
         let operation = TransactionOperation::CloseDispute;
-        let raw = sign_transaction(&key, &prepared, &payment, operation, None)?;
+        let raw = sign_transaction(&key, &prepared, &payment, operation, None, None)?;
         payments.close_dispute(id, &raw).await?;
     }
 

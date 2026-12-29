@@ -172,23 +172,33 @@ fn authorization_digest(payload: &Value) -> Option<[u8; 32]> {
 ///     &payment,
 ///     TransactionOperation::Capture,
 ///     Some("50.00"),
+///     None,
 /// )?;
 /// merchant.payments.capture(id, &raw).await?;
 /// # Ok(())
 /// # }
 /// ```
 ///
-/// `amount` is required for a capture and a refund. See [`verify_unsigned_transaction`].
+/// `amount` is required for a capture and a refund. `max_fee_wei` caps the network fee. See
+/// [`verify_unsigned_transaction`].
 pub fn sign_transaction(
     key: &PrivateKey,
     prepared: &Transaction,
     payment: &PaymentDetail,
     operation: impl Into<TransactionOperation>,
     amount: Option<&str>,
+    max_fee_wei: Option<u128>,
 ) -> Result<String> {
     let unsigned = prepared.unsigned_transaction.as_deref();
     let signer = key.address();
-    let tx = verify_unsigned_transaction(unsigned, payment, operation, amount, Some(&signer))?;
+    let tx = verify_unsigned_transaction(
+        unsigned,
+        payment,
+        operation,
+        amount,
+        max_fee_wei,
+        Some(&signer),
+    )?;
     sign_eip1559(key, &tx)
 }
 
