@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bin/release-prepare — open the release pull request for rail0 (crates.io).
+# bin/release-prepare — open the release pull request for rail0-sdk (crates.io).
 #
 # Releasing is three steps, and this is the first:
 #   1. bin/release-prepare           prepares the release pull request (this script);
@@ -29,7 +29,7 @@
 #   bin/release-prepare 1.10.0 --dry-run  # print what it would do, write nothing
 set -euo pipefail
 
-PACKAGE_LABEL="rail0"
+PACKAGE_LABEL="rail0-sdk"
 REPO_SLUG="commercelayer/rail0-rust"
 VERSION_SOURCE="Cargo.toml"
 VERSION_FILES="Cargo.toml Cargo.lock"
@@ -43,9 +43,9 @@ write_version() { # OLD NEW
   # with Cargo.toml: the version line right after the crate's name.
   awk -v from="version = \"$1\"" -v to="version = \"$2\"" '
     own && $0 == from { $0 = to; done = 1 }
-    { own = ($0 == "name = \"rail0\""); print }
+    { own = ($0 == "name = \"rail0-sdk\""); print }
     END { exit !done }' Cargo.lock >Cargo.lock.release-prepare.tmp ||
-    { rm -f Cargo.lock.release-prepare.tmp; die "Cargo.lock: rail0 $1 not found"; }
+    { rm -f Cargo.lock.release-prepare.tmp; die "Cargo.lock: rail0-sdk $1 not found"; }
   cat Cargo.lock.release-prepare.tmp >Cargo.lock
   rm -f Cargo.lock.release-prepare.tmp
 }

@@ -1,4 +1,4 @@
-# Release the rail0 crate when an approved release pull request merges.
+# Release the rail0-sdk crate when an approved release pull request merges.
 #
 # Releasing is three steps:
 #   1. bin/release-prepare, on release/milestone, bumps the version (Cargo.toml and Cargo.lock)
@@ -24,7 +24,7 @@
 # Trusted Publishing (OIDC): crates.io trusts THIS file (release.yml) in THIS repo, so keep
 # the name. No API token exists anywhere. crates.io accepts a trusted publisher only for a
 # crate that already exists, so the FIRST version is published by hand: see "Releasing" in
-# README.md. One-time setup after it, on crates.io: rail0 → Settings → Trusted Publishing,
+# README.md. One-time setup after it, on crates.io: rail0-sdk → Settings → Trusted Publishing,
 # GitHub owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment
 # `release`.
 name: release
@@ -43,7 +43,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PACKAGE: rail0
+  PACKAGE: rail0-sdk
 
 jobs:
   plan:
@@ -209,7 +209,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: release
-      url: https://crates.io/crates/rail0/${{ needs.plan.outputs.version }}
+      url: https://crates.io/crates/rail0-sdk/${{ needs.plan.outputs.version }}
     permissions:
       contents: write # the tag and the GitHub release
       id-token: write # the OIDC token crates.io exchanges for a short-lived one
@@ -311,7 +311,7 @@ jobs:
               "type": "section",
               "text": {
                 "type": "mrkdwn",
-                "text": ":crab: New release for <https://crates.io/crates/rail0/${{ needs.plan.outputs.version }}|rail0 SDK for Rust>\n*<${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.tag }}|release notes>*"
+                "text": ":crab: New release for <https://crates.io/crates/rail0-sdk/${{ needs.plan.outputs.version }}|rail0 SDK for Rust>\n*<${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.tag }}|release notes>*"
               }
               },
               {
