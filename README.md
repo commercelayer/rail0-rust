@@ -328,12 +328,12 @@ A release is an approved pull request: merging it is what publishes. The flow is
 
 The `New release version` check stays red on a pull request into `main` until it carries a new version. A merge that does not change the version releases nothing. If a run stops halfway, Actions → release → Run workflow, on `main`, resumes it: what is already published or tagged is skipped.
 
-**The first release** needs one step by hand, because crates.io accepts a trusted publisher only for a crate that already exists. Its version must be greater than 0.1.0, which was never published. After the merge the workflow stops at the credentials step, with nothing tagged. An owner then runs `cargo publish --locked` on the release commit, sets the trusted publisher, and resumes the workflow, which adds the tag and the GitHub release.
+Version 0.1.0 was published by hand, because crates.io accepts a trusted publisher only for a crate that already exists. It has no tag and no GitHub release. Every later version goes through the workflow.
 
 One-time settings (repository admins):
 
 - environment `release`, deployment limited to `main`;
-- on crates.io, after the first release, the trusted publisher of `rail0-sdk`: owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
+- on crates.io, the trusted publisher of `rail0-sdk`: owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
 - a tag ruleset on `v*`: block updates and deletions, restrict creation to GitHub Actions and admins;
 - branch protection on `main`: a required review and the `check` job;
 - the secret `PIPELINE_SLACK_CHANNEL_WEBHOOK_URL`. Without it the release goes through and no message is posted.
