@@ -38,6 +38,7 @@ async fn main() -> Result<()> {
         payments.close_dispute(id, &raw).await?;
     }
 
+    payments.wait_until_settled(id, &Default::default()).await?;
     for dispute in payments.disputes(id, &Default::default()).await?.data {
         println!("{} {:?}", dispute.status, dispute.reason_code);
     }

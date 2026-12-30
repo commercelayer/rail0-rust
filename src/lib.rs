@@ -27,6 +27,7 @@ mod payout_destinations;
 mod payouts;
 /// Request bodies, filters and pagination.
 pub mod requests;
+mod signer;
 mod signing;
 mod stablecoins;
 mod string_enum;
@@ -59,6 +60,7 @@ pub use payments::PaymentsClient;
 pub use payout_destinations::*;
 pub use payouts::PayoutsClient;
 pub use requests::*;
+pub use signer::{Signer, SignerError};
 pub use signing::*;
 pub use stablecoins::*;
 pub use tokens::TokensClient;

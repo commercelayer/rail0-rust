@@ -33,8 +33,9 @@ async fn main() -> Result<()> {
         payee: merchant_key.address(),
         ..Default::default()
     };
-    // Repeating the call with the same key returns the same payment.
-    let created = buyer.payments.create(&request, Some("cart-1042")).await?;
+    // When you may repeat the call, pass an idempotency key, one per cart: the same key returns
+    // the same payment.
+    let created = buyer.payments.create(&request, None).await?;
     let id = &created.rail0_id;
     let signature = sign_payment(&buyer_key, &created, Some(AMOUNT))?;
     buyer.payments.sign(id, &signature.to_hex()).await?;
@@ -43,6 +44,9 @@ async fn main() -> Result<()> {
     let prepared = merchant.payments.charge_prepare(id, None).await?;
     let operation = TransactionOperation::Charge;
     let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None, None)?;
-    println!("{}", merchant.payments.charge(id, &raw).await?.status);
+    merchant.payments.charge(id, &raw).await?;
+    let wait = WaitOptions::default();
+    let charged = merchant.payments.wait_until_settled(id, &wait).await?;
+    println!("{id} {}", charged.status); // settled does not mean successful: compare the status
     Ok(())
 }
