@@ -64,14 +64,18 @@ async fn pay(buyer_key: PrivateKey, merchant_key: PrivateKey) -> Result<()> {
     let operation = TransactionOperation::Authorize;
     let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, None, None)?;
     merchant.payments.authorize(id, &raw).await?;
-    // Look at its status: settled is not successful.
-    merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    let authorized = merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    if authorized.status != PaymentStatus::Authorized {
+        panic!("{:?}", authorized.last_error_code); // settled is not successful
+    }
 
     // 3. The merchant captures, all or in part.
     let prepared = merchant.payments.capture_prepare(id, "50.00", None).await?;
     let operation = TransactionOperation::Capture;
     let raw = sign_transaction(&merchant_key, &prepared, &payment, operation, Some("50.00"), None)?;
     merchant.payments.capture(id, &raw).await?;
+    let captured = merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    println!("{}", captured.status); // captured
     Ok(())
 }
 ```
@@ -79,6 +83,65 @@ async fn pay(buyer_key: PrivateKey, merchant_key: PrivateKey) -> Result<()> {
 A `PrivateKey` is parsed from hex: `"0x…".parse::<PrivateKey>()?`.
 
 Runnable programs are in [`examples/`](examples): authorize and capture, charge, refund, dispute, webhooks, payouts.
+
+### More examples
+
+**Charge**: one step, without escrow. The buyer creates the payment with `PaymentMode::Charge` and signs it in the same way, then the merchant charges it.
+
+```rust,no_run
+use rail0::*;
+
+async fn charge(merchant: &Rail0Client, merchant_key: &PrivateKey, id: &str) -> Result<()> {
+    let payment = merchant.payments.get(id).await?;
+    let prepared = merchant.payments.charge_prepare(id, None).await?;
+    let raw = sign_transaction(merchant_key, &prepared, &payment, "charge", None, None)?;
+    merchant.payments.charge(id, &raw).await?;
+    let charged = merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    println!("{}", charged.status); // charged
+    Ok(())
+}
+```
+
+**Refund**, by the merchant, all or in part. It takes two signatures: the authorization, then the transaction.
+
+```rust,no_run
+use rail0::*;
+
+async fn refund(merchant: &Rail0Client, merchant_key: &PrivateKey, id: &str) -> Result<()> {
+    let payment = merchant.payments.get(id).await?;
+    let mut params = PrepareRequest {
+        amount: Some("10.00".into()),
+        ..Default::default()
+    };
+    let phase1 = merchant.payments.refund_prepare(id, &params, None).await?;
+    let signature = sign_refund(merchant_key, &phase1, &payment, "10.00")?;
+
+    params.signature = Some(signature.to_hex());
+    params.reason = Some(RefundReason::Returned.to_string());
+    let phase2 = merchant.payments.refund_prepare(id, &params, None).await?;
+    let raw = sign_transaction(merchant_key, &phase2, &payment, "refund", Some("10.00"), None)?;
+    merchant.payments.refund(id, &raw).await?;
+    let refunded = merchant.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    println!("{}", refunded.refundable_amount);
+    Ok(())
+}
+```
+
+**Dispute**, by the buyer. It is a signal to the merchant and moves no money. `close_dispute_prepare` and `close_dispute` close it in the same way.
+
+```rust,no_run
+use rail0::*;
+
+async fn dispute(buyer: &Rail0Client, buyer_key: &PrivateKey, id: &str) -> Result<()> {
+    let payment = buyer.payments.get(id).await?;
+    let prepared = buyer.payments.dispute_prepare(id, Some("not_received"), None).await?;
+    let raw = sign_transaction(buyer_key, &prepared, &payment, "dispute", None, None)?;
+    buyer.payments.dispute(id, &raw).await?;
+    let disputed = buyer.payments.wait_until_settled(id, &WaitOptions::default()).await?;
+    println!("{}", disputed.disputed); // true
+    Ok(())
+}
+```
 
 ## Payment lifecycle
 
