@@ -64,6 +64,7 @@ fn webhook_signature() {
         verify_webhook_signature_at(
             body.as_bytes(),
             signature,
+            None,
             timestamp,
             secret,
             WEBHOOK_TOLERANCE,
@@ -93,9 +94,37 @@ fn webhook_signature() {
         assert!(!check(&body, sig, bad, &secret, sent), "{bad:?}");
     }
     assert!(
-        !verify_webhook_signature(body.as_bytes(), sig, time, &secret),
+        !verify_webhook_signature(body.as_bytes(), sig, None, time, &secret),
         "years old"
     );
+}
+
+#[test]
+fn webhook_signature_during_a_rotation() {
+    let v = vectors();
+    let text = |name: &str| v["webhook"][name].as_str().unwrap().to_owned();
+    let (body, timestamp, new) = (text("body"), text("timestamp"), text("secret"));
+    let signature = text("signature");
+    let previous = expected_webhook_signature(body.as_bytes(), &timestamp, "old");
+    let sent: u64 = timestamp.parse().unwrap();
+    let check = |secret: &str, previous, now| {
+        verify_webhook_signature_at(
+            body.as_bytes(),
+            Some(&signature),
+            previous,
+            Some(&timestamp),
+            secret,
+            WEBHOOK_TOLERANCE,
+            UNIX_EPOCH + Duration::from_secs(now),
+        )
+    };
+
+    assert!(check(&new, Some(&previous), sent));
+    assert!(check("old", Some(&previous), sent));
+    assert!(!check("other", Some(&previous), sent));
+    assert!(!check("old", None, sent));
+    assert!(!check("old", Some("è"), sent));
+    assert!(!check("old", Some(&previous), sent + 301));
 }
 
 #[test]

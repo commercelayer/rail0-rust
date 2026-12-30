@@ -12,7 +12,7 @@ pub const WEBHOOK_TOPIC_HEADER: &str = "X-Rail0-Topic";
 pub const WEBHOOK_TIMESTAMP_HEADER: &str = "X-Rail0-Timestamp";
 pub const WEBHOOK_SIGNATURE_HEADER: &str = "X-Rail0-Signature";
 /// Only for a while after `webhooks.rotate_secret`: the same digest under the replaced secret.
-/// Check it when the main header fails under the secret you deployed.
+/// [`verify_webhook_signature`] takes both.
 pub const WEBHOOK_SIGNATURE_PREVIOUS_HEADER: &str = "X-Rail0-Signature-Previous";
 
 /// Accepted clock skew, in either direction. Same as the gateway's.
@@ -26,28 +26,40 @@ pub const WEBHOOK_TOLERANCE: Duration = Duration::from_secs(300);
 /// - `body`: the RAW request body, as received. Verify before parsing: a re-serialized object has
 ///   another digest.
 /// - `signature`: the `X-Rail0-Signature` header.
+/// - `previous_signature`: the `X-Rail0-Signature-Previous` header. The delivery passes when either
+///   signature is `secret`'s, so a rotation needs no change in the handler.
 /// - `timestamp`: the `X-Rail0-Timestamp` header.
 /// - `secret`: the webhook's `shared_secret`.
 pub fn verify_webhook_signature(
     body: &[u8],
     signature: Option<&str>,
+    previous_signature: Option<&str>,
     timestamp: Option<&str>,
     secret: &str,
 ) -> bool {
     let now = SystemTime::now();
-    verify_webhook_signature_at(body, signature, timestamp, secret, WEBHOOK_TOLERANCE, now)
+    verify_webhook_signature_at(
+        body,
+        signature,
+        previous_signature,
+        timestamp,
+        secret,
+        WEBHOOK_TOLERANCE,
+        now,
+    )
 }
 
 /// [`verify_webhook_signature`] with another tolerance or clock.
 pub fn verify_webhook_signature_at(
     body: &[u8],
     signature: Option<&str>,
+    previous_signature: Option<&str>,
     timestamp: Option<&str>,
     secret: &str,
     tolerance: Duration,
     now: SystemTime,
 ) -> bool {
-    let (Some(signature), Some(timestamp)) = (signature, timestamp) else {
+    let Some(timestamp) = timestamp else {
         return false;
     };
     // With a blank secret anyone can compute the digest.
@@ -61,10 +73,15 @@ pub fn verify_webhook_signature_at(
     if now.abs_diff(Duration::from_secs(seconds)) > tolerance {
         return false;
     }
-    let Ok(given) = hex::decode(signature.trim()) else {
-        return false;
-    };
-    digest(body, timestamp, secret).verify_slice(&given).is_ok() // constant time
+    [signature, previous_signature]
+        .into_iter()
+        .flatten()
+        .filter_map(|given| hex::decode(given.trim()).ok())
+        .any(|given| {
+            digest(body, timestamp, secret)
+                .verify_slice(&given) // constant time
+                .is_ok()
+        })
 }
 
 /// The signature the gateway would send for this timestamp and body. For debugging.

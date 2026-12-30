@@ -258,14 +258,19 @@ async fn open_payments(client: &Rail0Client) -> Result<()> {
 ```rust
 use rail0::verify_webhook_signature;
 
-/// `body` is the bytes received, before any parsing.
-fn authentic(body: &[u8], signature: Option<&str>, timestamp: Option<&str>, secret: &str) -> bool {
-    // The headers X-Rail0-Signature and X-Rail0-Timestamp, and the webhook's shared_secret.
-    verify_webhook_signature(body, signature, timestamp, secret)
+/// `body` is the bytes received, before any parsing; `header` reads a request header.
+fn authentic<'a>(body: &[u8], header: impl Fn(&str) -> Option<&'a str>, secret: &str) -> bool {
+    verify_webhook_signature(
+        body,
+        header("X-Rail0-Signature"),
+        header("X-Rail0-Signature-Previous"), // during a rotation
+        header("X-Rail0-Timestamp"),
+        secret, // the webhook's shared_secret
+    )
 }
 ```
 
-Answer 401 when it is false. After `rotate_secret`, deliveries also carry `X-Rail0-Signature-Previous`, signed with the old secret for a while ([example](examples/05_webhooks.rs)).
+Answer 401 when it is false. After `rotate_secret`, deliveries also carry `X-Rail0-Signature-Previous`, signed with the old secret for a while: with both headers passed, the delivery is valid under either secret ([example](examples/05_webhooks.rs)).
 
 ### Payouts
 

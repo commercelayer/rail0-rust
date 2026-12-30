@@ -29,10 +29,13 @@ fn handle(mut stream: TcpStream, secret: &str) -> std::io::Result<()> {
 
     // After a rotation the second header is signed with the old secret, so deliveries keep
     // verifying here until the new one is deployed.
-    let timestamp = header(WEBHOOK_TIMESTAMP_HEADER);
-    let valid = [WEBHOOK_SIGNATURE_HEADER, WEBHOOK_SIGNATURE_PREVIOUS_HEADER]
-        .iter()
-        .any(|name| verify_webhook_signature(&body, header(name), timestamp, secret));
+    let valid = verify_webhook_signature(
+        &body,
+        header(WEBHOOK_SIGNATURE_HEADER),
+        header(WEBHOOK_SIGNATURE_PREVIOUS_HEADER),
+        header(WEBHOOK_TIMESTAMP_HEADER),
+        secret,
+    );
     if valid {
         // An event can arrive twice: its id is the key to recognize it.
         match serde_json::from_slice::<Event>(&body) {
