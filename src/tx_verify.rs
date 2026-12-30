@@ -187,8 +187,8 @@ fn uint(word: &str) -> Uint {
 /// - `payment`: the payment's record, from `create` or `get`.
 /// - `amount`: the human decimal passed to the prepare. Required for a capture and a refund.
 /// - `max_fee_wei`: the most the network fee may reach (gas limit × maximum fee per gas), in the base
-///   unit of the chain's native token. On Arc that is USDC with 18 decimals: 0.05 USDC is
-///   50000000000000000. `None`: not checked.
+///   unit of the chain's native token. On Arc that is USDC with 18 decimals: 0.20 USDC is
+///   200000000000000000. `None`: not checked.
 /// - `signer`: the signing key's address.
 ///
 /// [`sign_transaction`]: crate::sign_transaction

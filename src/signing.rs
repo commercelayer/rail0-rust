@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::crypto::{hex_to_bytes, keccak256, parse_address, PrivateKey, Signature};
 use crate::error::{Rail0Error, Result};
+use crate::signer::{sign_with, signer_address, Signer};
 use crate::tx_verify::{
     quantity, verify_payout_transaction, verify_signing_payload, verify_unsigned_transaction,
     PayoutChecks,
@@ -48,11 +49,31 @@ pub fn sign_signing_payload(
     payment: &PaymentDetail,
     amount: Option<&str>,
 ) -> Result<Signature> {
-    verify_signing_payload(payload, payment, amount, Some(&key.address()))?;
+    key.sign_digest(&payload_digest(payload, payment, amount, &key.address())?)
+}
+
+/// [`sign_signing_payload`] with a key held elsewhere: see [`Signer`].
+pub async fn sign_signing_payload_with(
+    signer: &impl Signer,
+    payload: Option<&Value>,
+    payment: &PaymentDetail,
+    amount: Option<&str>,
+) -> Result<Signature> {
+    let digest = payload_digest(payload, payment, amount, &signer_address(signer)?)?;
+    sign_with(signer, &digest).await
+}
+
+/// The digest to sign, once the payload is checked.
+fn payload_digest(
+    payload: Option<&Value>,
+    payment: &PaymentDetail,
+    amount: Option<&str>,
+    signer: &str,
+) -> Result<[u8; 32]> {
+    verify_signing_payload(payload, payment, amount, Some(signer))?;
     payload
         .and_then(authorization_digest)
         .ok_or_else(|| Rail0Error::RefusedToSign("the signing payload is malformed".into()))
-        .and_then(|digest| key.sign_digest(&digest))
 }
 
 /// The payer's signature on a payment just created: pass its `to_hex()` to `payments.sign`.
@@ -67,6 +88,16 @@ pub fn sign_payment(
     sign_signing_payload(key, payment.signing_payload.as_ref(), payment, amount)
 }
 
+/// [`sign_payment`] with a key held elsewhere: see [`Signer`].
+pub async fn sign_payment_with(
+    signer: &impl Signer,
+    payment: &PaymentDetail,
+    amount: Option<&str>,
+) -> Result<Signature> {
+    let payload = payment.signing_payload.as_ref();
+    sign_signing_payload_with(signer, payload, payment, amount).await
+}
+
 /// The payee's signature on phase 1 of a refund, for phase 2: see
 /// [`refund_prepare`](crate::PaymentsClient::refund_prepare).
 pub fn sign_refund(
@@ -77,6 +108,17 @@ pub fn sign_refund(
 ) -> Result<Signature> {
     let payload = transaction.signing_payload.as_ref();
     sign_signing_payload(key, payload, payment, Some(amount))
+}
+
+/// [`sign_refund`] with a key held elsewhere: see [`Signer`].
+pub async fn sign_refund_with(
+    signer: &impl Signer,
+    transaction: &Transaction,
+    payment: &PaymentDetail,
+    amount: &str,
+) -> Result<Signature> {
+    let payload = transaction.signing_payload.as_ref();
+    sign_signing_payload_with(signer, payload, payment, Some(amount)).await
 }
 
 /// Signs a raw EIP-3009 transferWithAuthorization you built yourself. Nothing is checked.
@@ -199,7 +241,31 @@ pub fn sign_transaction(
         max_fee_wei,
         Some(&signer),
     )?;
-    sign_eip1559(key, &tx)
+    let (fields, digest) = eip1559_digest(&tx)?;
+    Ok(raw_transaction(fields, &key.sign_digest(&digest)?))
+}
+
+/// [`sign_transaction`] with a key held elsewhere: see [`Signer`].
+pub async fn sign_transaction_with(
+    signer: &impl Signer,
+    prepared: &Transaction,
+    payment: &PaymentDetail,
+    operation: impl Into<TransactionOperation>,
+    amount: Option<&str>,
+    max_fee_wei: Option<u128>,
+) -> Result<String> {
+    let unsigned = prepared.unsigned_transaction.as_deref();
+    let address = signer_address(signer)?;
+    let tx = verify_unsigned_transaction(
+        unsigned,
+        payment,
+        operation,
+        amount,
+        max_fee_wei,
+        Some(&address),
+    )?;
+    let (fields, digest) = eip1559_digest(&tx)?;
+    Ok(raw_transaction(fields, &sign_with(signer, &digest).await?))
 }
 
 /// Checks a prepared payout's transfer and signs it. Returns the raw 0x hex to submit.
@@ -211,15 +277,31 @@ pub fn sign_payout_transaction(
     checks: &PayoutChecks<'_>,
 ) -> Result<String> {
     let tx = verify_payout_transaction(payout, checks, Some(&key.address()))?;
-    sign_eip1559(key, &tx)
+    let (fields, digest) = eip1559_digest(&tx)?;
+    Ok(raw_transaction(fields, &key.sign_digest(&digest)?))
 }
 
-/// The type-2 signer. Its callers have verified `tx`, recipient included.
-fn sign_eip1559(key: &PrivateKey, tx: &Value) -> Result<String> {
+/// [`sign_payout_transaction`] with a key held elsewhere: see [`Signer`].
+pub async fn sign_payout_transaction_with(
+    signer: &impl Signer,
+    payout: &Payout,
+    checks: &PayoutChecks<'_>,
+) -> Result<String> {
+    let tx = verify_payout_transaction(payout, checks, Some(&signer_address(signer)?))?;
+    let (fields, digest) = eip1559_digest(&tx)?;
+    Ok(raw_transaction(fields, &sign_with(signer, &digest).await?))
+}
+
+/// The encoded fields of a type-2 transaction and the digest to sign. Its callers have verified
+/// `tx`, recipient included.
+fn eip1559_digest(tx: &Value) -> Result<(Vec<u8>, [u8; 32])> {
     let fields = eip1559_fields(tx)
         .ok_or_else(|| Rail0Error::RefusedToSign("the unsigned transaction is malformed".into()))?;
     let digest = keccak256(&[&[2], &rlp_list(&fields)[..]].concat());
-    let signature = key.sign_digest(&digest)?;
+    Ok((fields, digest))
+}
+
+fn raw_transaction(fields: Vec<u8>, signature: &Signature) -> String {
     let signed = [
         fields,
         rlp_uint(&[signature.v - 27]),
@@ -227,7 +309,7 @@ fn sign_eip1559(key: &PrivateKey, tx: &Value) -> Result<String> {
         rlp_uint(&signature.s),
     ]
     .concat();
-    Ok(format!("0x02{}", hex::encode(rlp_list(&signed))))
+    format!("0x02{}", hex::encode(rlp_list(&signed)))
 }
 
 /// The nine fields, RLP-encoded one after the other. None when one cannot be read.

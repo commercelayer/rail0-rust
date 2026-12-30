@@ -10,7 +10,8 @@ pub type Result<T, E = Rail0Error> = std::result::Result<T, E>;
 
 /// Everything this SDK can fail with.
 ///
-/// After a WRITE, only `Api`, `Json`, `InvalidInput` and `RefusedToSign` say that nothing was done.
+/// After a WRITE, only `Api`, `Json`, `InvalidInput`, `RefusedToSign` and `Signer` say that nothing was
+/// done.
 /// With any other the request may have been carried out: read the payment or the payout before sending
 /// it again.
 #[derive(Debug, Error)]
@@ -72,6 +73,11 @@ pub enum Rail0Error {
     /// What the gateway prepared is not what was asked for. Nothing was signed.
     #[error("refusing to sign: {0}")]
     RefusedToSign(String),
+
+    /// The [`Signer`](crate::Signer) failed, or its answer is not a signature of its address.
+    /// Nothing was sent.
+    #[error("signer: {0}")]
+    Signer(#[source] crate::SignerError),
 
     /// The submit inside [`PayoutsClient::prepare_and_submit`](crate::PayoutsClient::prepare_and_submit)
     /// failed.
