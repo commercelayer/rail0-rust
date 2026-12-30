@@ -35,6 +35,10 @@ async fn main() -> Result<()> {
     let phase2 = merchant.payments.refund_prepare(id, &params, None).await?;
     let operation = TransactionOperation::Refund;
     let raw = sign_transaction(&key, &phase2, &payment, operation, Some(amount), None)?;
-    println!("{}", merchant.payments.refund(id, &raw).await?.status);
+    let refund = merchant.payments.refund(id, &raw).await?;
+    let wait = WaitOptions::default();
+    merchant.payments.wait_until_settled(id, &wait).await?;
+    let refund = merchant.payments.get_transaction(id, &refund.id).await?;
+    println!("{}", refund.status); // confirmed
     Ok(())
 }
