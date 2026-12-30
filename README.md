@@ -1,4 +1,4 @@
-# rail0
+# rail0-sdk
 
 Rust SDK for the [RAIL0](https://github.com/commercelayer/rail0) stablecoin payment gateway: a typed async client for its REST API, plus the client-side signing of authorizations (EIP-3009) and transactions (EIP-1559). It follows the [TypeScript SDK](https://github.com/commercelayer/rail0-ts), with Rust names.
 
@@ -6,13 +6,12 @@ It runs on [tokio](https://tokio.rs).
 
 ## Installation
 
-The crate is not on crates.io yet:
-
-```toml
-[dependencies]
-rail0 = { git = "https://github.com/commercelayer/rail0-rust" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```bash
+cargo add rail0-sdk
+cargo add tokio --features macros,rt-multi-thread
 ```
+
+The crate is used as `rail0`.
 
 ## Quick start
 
@@ -334,7 +333,7 @@ The `New release version` check stays red on a pull request into `main` until it
 One-time settings (repository admins):
 
 - environment `release`, deployment limited to `main`;
-- on crates.io, after the first release, the trusted publisher of `rail0`: owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
+- on crates.io, after the first release, the trusted publisher of `rail0-sdk`: owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
 - a tag ruleset on `v*`: block updates and deletions, restrict creation to GitHub Actions and admins;
 - branch protection on `main`: a required review and the `check` job;
 - the secret `PIPELINE_SLACK_CHANNEL_WEBHOOK_URL`. Without it the release goes through and no message is posted.
