@@ -10,7 +10,7 @@ The crate is not on crates.io yet:
 
 ```toml
 [dependencies]
-rail0 = { git = "https://github.com/DrPierlu/rail0-rust" }
+rail0 = { git = "https://github.com/commercelayer/rail0-rust" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -334,9 +334,9 @@ The `New release version` check stays red on a pull request into `main` until it
 One-time settings (repository admins):
 
 - environment `release`, deployment limited to `main`;
-- on crates.io, after the first release, the trusted publisher of `rail0`: owner `DrPierlu`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
+- on crates.io, after the first release, the trusted publisher of `rail0`: owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment `release`;
 - a tag ruleset on `v*`: block updates and deletions, restrict creation to GitHub Actions and admins;
-- branch protection on `main`: a required review and the `ci` checks;
+- branch protection on `main`: a required review and the `check` job;
 - the secret `PIPELINE_SLACK_CHANNEL_WEBHOOK_URL`. Without it the release goes through and no message is posted.
 
 ## License

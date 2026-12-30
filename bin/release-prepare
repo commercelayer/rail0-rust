@@ -30,7 +30,7 @@
 set -euo pipefail
 
 PACKAGE_LABEL="rail0"
-REPO_SLUG="DrPierlu/rail0-rust"
+REPO_SLUG="commercelayer/rail0-rust"
 VERSION_SOURCE="Cargo.toml"
 VERSION_FILES="Cargo.toml Cargo.lock"
 PUBLISH_SENTENCE="publishes the crate to crates.io, then creates the tag and the GitHub release"

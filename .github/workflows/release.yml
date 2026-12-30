@@ -25,7 +25,7 @@
 # the name. No API token exists anywhere. crates.io accepts a trusted publisher only for a
 # crate that already exists, so the FIRST version is published by hand: see "Releasing" in
 # README.md. One-time setup after it, on crates.io: rail0 → Settings → Trusted Publishing,
-# GitHub owner `DrPierlu`, repository `rail0-rust`, workflow `release.yml`, environment
+# GitHub owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment
 # `release`.
 name: release
 
