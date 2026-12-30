@@ -23,8 +23,7 @@
 #
 # Trusted Publishing (OIDC): crates.io trusts THIS file (release.yml) in THIS repo, so keep
 # the name. No API token exists anywhere. crates.io accepts a trusted publisher only for a
-# crate that already exists, so the FIRST version is published by hand: see "Releasing" in
-# README.md. One-time setup after it, on crates.io: rail0-sdk → Settings → Trusted Publishing,
+# crate that already exists, so 0.1.0 was published by hand. One-time setup, on crates.io: rail0-sdk → Settings → Trusted Publishing,
 # GitHub owner `commercelayer`, repository `rail0-rust`, workflow `release.yml`, environment
 # `release`.
 name: release
