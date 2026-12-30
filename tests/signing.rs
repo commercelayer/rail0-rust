@@ -190,6 +190,7 @@ fn refused_transactions() {
             "too short to carry a paymentId",
         ),
         (json!({"gas_limit": "many"}), "malformed"),
+        (json!({"value": []}), "attaches native currency"),
     ] {
         let tx = prepared(patched(&unsigned("void"), &changes));
         let raw = sign_transaction(
@@ -202,6 +203,64 @@ fn refused_transactions() {
         );
         refused(raw, message);
     }
+}
+
+#[test]
+fn refused_amount_word() {
+    let tx: Value = serde_json::from_str(&unsigned("capture")).unwrap();
+    let data = tx["data"].as_str().unwrap();
+    let cut = json!({"data": data[..data.len() - 10]});
+    let short = patched(&unsigned("capture"), &cut);
+    let check = |tx: &str, amount| {
+        verify_unsigned_transaction(Some(tx), &payment(), "capture", amount, None, None)
+    };
+    refused(
+        check(&short, Some("0.5")),
+        "too short to carry the capture amount",
+    );
+    refused(
+        check(&unsigned("capture"), Some(&"9".repeat(80))),
+        "is too large",
+    );
+}
+
+/// The gateway's JSON may carry a quantity as a number, a decimal or a hex string.
+#[test]
+fn integers_in_every_spelling() {
+    let void = &vectors()["transactions"]["void"];
+    let tx: Value = serde_json::from_str(&unsigned("void")).unwrap();
+    let chain = tx["chain_id"].as_u64().unwrap();
+    for chain in [
+        json!(chain),
+        json!(chain.to_string()),
+        json!(format!("0x{chain:x}")),
+    ] {
+        for value in [
+            json!(0),
+            json!("0"),
+            json!("0x0"),
+            json!(""),
+            json!(null),
+            json!(0.0),
+        ] {
+            let same = patched(
+                &unsigned("void"),
+                &json!({"chain_id": chain, "value": value}),
+            );
+            let raw = sign_transaction(&key(), &prepared(same), &payment(), "void", None, None);
+            assert_eq!(raw.unwrap(), void["raw"]);
+        }
+    }
+    // Two separators in a row are one.
+    let close = verify_unsigned_transaction(
+        Some(&unsigned("close_dispute")),
+        &payment(),
+        "close - Dispute",
+        None,
+        None,
+        None,
+    );
+    assert!(close.is_ok(), "{close:?}");
 }
 
 #[test]
@@ -303,6 +362,7 @@ fn refused_payloads() {
         ("/domain/chainId", json!(1), "scoped to chain 1"),
         ("/domain/verifyingContract", json!(OTHER), "against token"),
         ("/domain", json!(null), "no domain or message"),
+        ("/types", json!(null), "has no types"),
     ] {
         let mut payload = payload.clone();
         *payload.pointer_mut(pointer).unwrap() = value;
@@ -348,6 +408,7 @@ fn refused_payouts() {
             json!({"data": format!("0x095ea7b3{}", "0".repeat(128))}),
             "not transfer(address,uint256)",
         ),
+        (json!({"data": "0xa9059c"}), "carries no function call"),
         (data("0", 64), "too short for a transfer"),
         (data("0", 130), "after the transfer's arguments"),
         (data("f", 128), "left-padded"),
@@ -401,6 +462,25 @@ fn refused_payouts() {
             ..Default::default()
         };
         refused(sign_payout_transaction(&key(), &good, &checks), message);
+    }
+    for (field, value, message) in [
+        ("chain_id", json!(0), "without the payout's chain_id"),
+        ("token", json!("USDC"), "token \"USDC\" is not an address"),
+        (
+            "address",
+            json!(""),
+            "destination address \"\" is not an address",
+        ),
+        ("amount", json!("11.0"), "amount \"11.0\" is not base units"),
+        ("amount", json!("1"), "base units but the payout is for 1"),
+    ] {
+        let mut payout = source.clone();
+        payout[field] = value;
+        let payout: Payout = read(&payout);
+        refused(
+            verify_payout_transaction(&payout, &PayoutChecks::default(), None),
+            message,
+        );
     }
     let signed = Payout {
         unsigned_transaction: None,

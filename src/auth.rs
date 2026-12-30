@@ -4,9 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::crypto::{personal_sign, PrivateKey};
+use crate::crypto::personal_digest;
 use crate::error::Result;
 use crate::http::HttpClient;
+use crate::signer::{sign_with, signer_address, Signer};
 use crate::string_enum::redacted_debug;
 use crate::types::{Nonce, Session};
 
@@ -168,10 +169,18 @@ impl AuthClient {
 
     /// Nonce, message, signature and `verify` in one call.
     ///
-    /// `domain` is the gateway's host, e.g. `"api.rail0.xyz"`. `chain_id` is 1, or a chain the
+    /// `signer` is a [`PrivateKey`](crate::PrivateKey) or a key held elsewhere. `domain` is the
+    /// gateway's host, e.g. `"api.rail0.xyz"`. `chain_id` is 1, or a chain the
     /// gateway has active (422 `siwe_chain_mismatch`).
-    pub async fn login(&self, key: &PrivateKey, domain: &str, chain_id: u64) -> Result<Session> {
-        let proof = self.proof(key, domain, chain_id, LOGIN_STATEMENT).await?;
+    pub async fn login(
+        &self,
+        signer: &impl Signer,
+        domain: &str,
+        chain_id: u64,
+    ) -> Result<Session> {
+        let proof = self
+            .proof(signer, domain, chain_id, LOGIN_STATEMENT)
+            .await?;
         self.verify(&proof.message, &proof.signature).await
     }
 
@@ -180,11 +189,11 @@ impl AuthClient {
     /// It does not sign this client in.
     pub async fn prove_address(
         &self,
-        key: &PrivateKey,
+        signer: &impl Signer,
         domain: &str,
         chain_id: u64,
     ) -> Result<SiweProof> {
-        self.proof(key, domain, chain_id, WALLET_LINK_STATEMENT)
+        self.proof(signer, domain, chain_id, WALLET_LINK_STATEMENT)
             .await
     }
 
@@ -208,16 +217,18 @@ impl AuthClient {
 
     /// Nonce, message, signature and `claim` in one call, as `login` does for `verify`.
     ///
-    /// `key` is the one of the wallet the sign-up named, `token` what follows `#` in the link.
+    /// `signer` holds the key of the wallet the sign-up named, `token` what follows `#` in the link.
     pub async fn claim_with_key(
         &self,
-        key: &PrivateKey,
+        signer: &impl Signer,
         domain: &str,
         chain_id: u64,
         token: &str,
         terms_version: &str,
     ) -> Result<Session> {
-        let proof = self.proof(key, domain, chain_id, CLAIM_STATEMENT).await?;
+        let proof = self
+            .proof(signer, domain, chain_id, CLAIM_STATEMENT)
+            .await?;
         self.claim(&ClaimRequest {
             token: token.into(),
             message: proof.message,
@@ -251,19 +262,19 @@ impl AuthClient {
     /// For a key you no longer trust. It takes a fresh proof of the address, not a session.
     pub async fn revoke_all(
         &self,
-        key: &PrivateKey,
+        signer: &impl Signer,
         domain: &str,
         chain_id: u64,
     ) -> Result<RevokeAllResult> {
         let proof = self
-            .proof(key, domain, chain_id, REVOKE_ALL_STATEMENT)
+            .proof(signer, domain, chain_id, REVOKE_ALL_STATEMENT)
             .await?;
         self.0.post("/auth/revoke_all", &proof).await
     }
 
     async fn proof(
         &self,
-        key: &PrivateKey,
+        signer: &impl Signer,
         domain: &str,
         chain_id: u64,
         statement: &str,
@@ -271,14 +282,16 @@ impl AuthClient {
         let nonce = self.get_nonce().await?;
         let message = build_siwe_message(&SiweMessage {
             domain: domain.split(':').next().unwrap_or(domain), // the gateway matches the host alone
-            address: &key.address(),
+            address: &signer_address(signer)?,
             uri: &format!("http://{domain}"),
             chain_id,
             nonce: &nonce.nonce,
             statement,
             issued_at: None,
         });
-        let signature = personal_sign(key, &message)?;
+        let signature = sign_with(signer, &personal_digest(&message))
+            .await?
+            .to_hex();
         Ok(SiweProof { message, signature })
     }
 }

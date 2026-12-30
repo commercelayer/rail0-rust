@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use k256::ecdsa::SigningKey;
+use k256::ecdsa::{RecoveryId, SigningKey, VerifyingKey};
 use sha3::{Digest, Keccak256};
 
 use crate::error::{invalid, Rail0Error, Result};
@@ -28,8 +28,7 @@ impl PrivateKey {
 
     /// The EIP-55 checksummed address the key signs as.
     pub fn address(&self) -> String {
-        let public = self.0.verifying_key().to_encoded_point(false); // 0x04 ‖ X ‖ Y
-        checksum_address(&hex::encode(&keccak256(&public.as_bytes()[1..])[12..]))
+        address_of(self.0.verifying_key())
     }
 
     /// Signs a 32-byte digest: deterministic (RFC 6979), low s.
@@ -38,15 +37,7 @@ impl PrivateKey {
             .0
             .sign_prehash_recoverable(digest)
             .map_err(|e| Rail0Error::InvalidInput(format!("signing failed: {e}")))?;
-        let bytes = signature.to_bytes();
-        let (mut r, mut s) = ([0; 32], [0; 32]);
-        r.copy_from_slice(&bytes[..32]);
-        s.copy_from_slice(&bytes[32..]);
-        Ok(Signature {
-            v: recovery.to_byte() + 27,
-            r,
-            s,
-        })
+        Ok(Signature::new(&signature, recovery))
     }
 }
 
@@ -81,6 +72,15 @@ pub struct Signature {
 }
 
 impl Signature {
+    pub(crate) fn new(signature: &k256::ecdsa::Signature, recovery: RecoveryId) -> Self {
+        let (r, s) = signature.split_bytes();
+        Self {
+            v: recovery.to_byte() + 27,
+            r: r.into(),
+            s: s.into(),
+        }
+    }
+
     /// The 65-byte `0x` r ‖ s ‖ v string that `payments.sign` and the refund prepare take.
     pub fn to_hex(&self) -> String {
         format!(
@@ -94,8 +94,17 @@ impl Signature {
 
 /// EIP-191 personal_sign. Returns the 65-byte signature as 0x hex.
 pub fn personal_sign(key: &PrivateKey, message: &str) -> Result<String> {
+    Ok(key.sign_digest(&personal_digest(message))?.to_hex())
+}
+
+pub(crate) fn personal_digest(message: &str) -> [u8; 32] {
     let prefixed = format!("\x19Ethereum Signed Message:\n{}{message}", message.len());
-    Ok(key.sign_digest(&keccak256(prefixed.as_bytes()))?.to_hex())
+    keccak256(prefixed.as_bytes())
+}
+
+pub(crate) fn address_of(key: &VerifyingKey) -> String {
+    let public = key.to_encoded_point(false); // 0x04 ‖ X ‖ Y
+    checksum_address(&hex::encode(&keccak256(&public.as_bytes()[1..])[12..]))
 }
 
 /// The EIP-55 form of an address given as 40 lowercase hex digits.

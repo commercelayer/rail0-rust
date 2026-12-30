@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::crypto::PrivateKey;
 use crate::error::{LastRead, Rail0Error, Result};
 use crate::http::HttpClient;
 use crate::paging::Pager;
 use crate::path::path;
 use crate::requests::{Page, Paging, PayoutFilters, PreparePayoutRequest};
-use crate::signing::sign_payout_transaction;
+use crate::signer::{signer_address, Signer};
+use crate::signing::sign_payout_transaction_with;
 use crate::tx_verify::{verify_payout_transaction, PayoutChecks};
 use crate::types::{Payout, PayoutEvent, PayoutPurpose, PayoutStatus};
 use crate::waiting::{wait_until, WaitOptions};
@@ -105,10 +105,10 @@ impl PayoutsClient {
     pub async fn sign_and_submit(
         &self,
         payout: &Payout,
-        key: &PrivateKey,
+        signer: &impl Signer,
         checks: &PayoutChecks<'_>,
     ) -> Result<Payout> {
-        let signed = sign_payout_transaction(key, payout, checks)?;
+        let signed = sign_payout_transaction_with(signer, payout, checks).await?;
         self.submit(&payout.id, &signed)
             .await
             .map_err(|err| Rail0Error::PayoutSubmit {
@@ -129,7 +129,7 @@ impl PayoutsClient {
     pub async fn prepare_and_submit(
         &self,
         params: &PreparePayoutRequest,
-        key: &PrivateKey,
+        signer: &impl Signer,
         checks: &PayoutChecks<'_>,
     ) -> Result<Payout> {
         let payout = self.prepare(params).await?;
@@ -150,7 +150,7 @@ impl PayoutsClient {
             amount: params.amount.as_deref(),
             ..*checks
         };
-        verify_payout_transaction(&payout, &asked, Some(&key.address()))?;
-        self.sign_and_submit(&payout, key, checks).await
+        verify_payout_transaction(&payout, &asked, Some(&signer_address(signer)?))?;
+        self.sign_and_submit(&payout, signer, checks).await
     }
 }
